@@ -28,3 +28,18 @@ export const withSuggestion = (list, sug) => [...list.filter((x) => !(x.start ==
 
 /** [list] without the one for [seg]'s line. */
 export const withoutSuggestion = (list, seg) => list.filter((x) => !(x.start === seg.start && x.end === seg.end));
+
+/**
+ * The stretch of audio, in ms, to send for line [i] of [segs]: a little before and after it, as the line's own times
+ * can cut a word, but never into a neighbouring line. With a fixed 0.3 s after the end the next line's first word
+ * came along ("…korisno. Vide", "…promeni? Ne.", 28–29 Nov 2026); lines mostly follow each other without a gap, so
+ * there the margin is now nothing, and where people paused it stays.
+ */
+export function clipBounds(segs, i, { lead = 150, tail = 300 } = {}) {
+  const seg = segs[i];
+  const prev = segs[i - 1];
+  const next = segs[i + 1];
+  const from = Math.max(0, seg.start - lead, prev ? Math.min(prev.end, seg.start) : 0);
+  const to = Math.min(seg.end + tail, next ? Math.max(next.start, seg.end) : Infinity);
+  return [from, to];
+}

@@ -13,7 +13,7 @@ import * as hist from './history.js';
 import * as asr from './asr.js';
 import * as gemini from './gemini.js';
 import { LiveSession, tidyHeard, isQuota } from './gemini-live.js';
-import { lineOf, sameLine, findLine, suggestionsOf, pruned, withSuggestion, withoutSuggestion } from './gemqueue.js';
+import { lineOf, sameLine, findLine, suggestionsOf, pruned, withSuggestion, withoutSuggestion, clipBounds } from './gemqueue.js';
 import { SAMPLE_RATE, windows, isSilent, placePieces, mergeSentences, newTranscriptId } from './speech.js';
 import { DOWNLOAD_MB, ENGINE } from './asr-model.js';
 
@@ -2294,12 +2294,13 @@ async function pcmOf(id) {
 }
 
 /**
- * The samples of [seg] to hear: a little before and after the line, as the ▶ of a line plays past its end, then
- * half a second of silence so the last word is not cut off.
+ * The samples of line [i] of [segs] to hear (clipBounds: a margin that stops at its neighbours), then half a second
+ * of silence so the last word is not cut off.
  */
-function lineClip(all, seg) {
-  const from = Math.max(0, Math.floor(((seg.start - 150) / 1000) * SAMPLE_RATE));
-  const to = Math.min(all.length, Math.ceil(((seg.end + 300) / 1000) * SAMPLE_RATE));
+function lineClip(all, segs, i) {
+  const [a, b] = clipBounds(segs, i);
+  const from = Math.max(0, Math.floor((a / 1000) * SAMPLE_RATE));
+  const to = Math.min(all.length, Math.ceil((b / 1000) * SAMPLE_RATE));
   const pcm = new Float32Array(Math.max(0, to - from) + SAMPLE_RATE / 2);
   pcm.set(all.subarray(from, to));
   return pcm;
@@ -2318,8 +2319,9 @@ async function docNow(id) {
  */
 async function hearQueued(x, key) {
   const before = await docNow(x.docId);
-  if (!before || findLine(before.segs, x) < 0) return 'gone';
-  const pcm = lineClip(await pcmOf(x.docId), x);
+  const at = before ? findLine(before.segs, x) : -1;
+  if (at < 0) return 'gone';
+  const pcm = lineClip(await pcmOf(x.docId), before.segs, at);
   if (!GQ.session || GQ.session.key !== key || GQ.session.lang !== x.lang) {
     GQ.session?.close();
     GQ.session = new LiveSession(key, { lang: x.lang });
