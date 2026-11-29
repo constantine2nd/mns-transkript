@@ -2357,6 +2357,7 @@ async function pumpGem() {
       let outcome;
       try {
         outcome = await hearQueued(x, g.key);
+        GQ.session?.close(); // the next line gets a connection of its own (gemini-live.js)
       } catch (e) {
         console.error(e);
         GQ.session?.close();

@@ -58,10 +58,11 @@ const QUOTA = /exhaust|quota|1011|429|rate/i;
 export const isQuota = (e) => QUOTA.test(e?.message || String(e ?? ''));
 
 /**
- * One connection that hears lines one after another: the setup is paid once, not per line. Measured on 28 Nov
- * 2026 (Milica 2, ten lines in one session): after a line's audio and "audioStreamEnd" the line's text arrives as
- * one final piece, then "generationComplete" 336–553 ms after the end, and the same socket takes the next line.
- * A session is renewed before Google's 10-minute limit.
+ * Hears lines one after another and keeps the pace (the budget below) across them. Each line gets a connection of
+ * its own (setup answered in ~0.26 s, 28 Nov 2026): on one shared connection the text of an earlier line came late
+ * and was taken as the next one's (29 Nov 2026, Milica 2: line 17's sentences opened line 19's suggestion), and a
+ * late piece cannot be told apart by anything it carries. [reuse] keeps one connection, for tests and trials.
+ * After a line's audio and "audioStreamEnd" its text arrives, then "generationComplete" 336–553 ms after the end.
  */
 export class LiveSession {
   /**
@@ -73,9 +74,9 @@ export class LiveSession {
    */
   constructor(key, {
     lang = 'sr', vocabulary = [], WebSocketCtor = globalThis.WebSocket, gapMs = null, budgetSec = 120,
-    setupWaitMs = 1500, idleMs = 4000, lineMaxMs = 60000, maxAgeMs = 9 * 60000, now = () => Date.now(),
+    setupWaitMs = 1500, idleMs = 4000, lineMaxMs = 60000, maxAgeMs = 9 * 60000, now = () => Date.now(), reuse = false,
   } = {}) {
-    Object.assign(this, { key, lang, vocabulary, WebSocketCtor, gapMs, budgetSec, setupWaitMs, idleMs, lineMaxMs, maxAgeMs, now });
+    Object.assign(this, { key, lang, vocabulary, WebSocketCtor, gapMs, budgetSec, setupWaitMs, idleMs, lineMaxMs, maxAgeMs, now, reuse });
     this.ws = null;
     this.ready = null; // a promise: the connection open and set up
     this.openedAt = 0;
@@ -140,7 +141,8 @@ export class LiveSession {
     if (c.inputTranscription?.text) { l.finals.push(String(c.inputTranscription.text)); text = true; }
     if (c.interimInputTranscription?.text) { l.interim = String(c.interimInputTranscription.text); text = true; }
     if (!l.sent) return;
-    if (c.turnComplete || c.generationComplete) { clearTimeout(l.idle); l.idle = setTimeout(l.done, 150); }
+    // the end mark ends the line once its final text is in; with only provisional text it waits for more
+    if ((c.turnComplete || c.generationComplete) && l.finals.length) { clearTimeout(l.idle); l.idle = setTimeout(l.done, 150); }
     // only text keeps it waiting: a "voiceActivity" message comes in the same instant as the end mark
     else if (text) l.quiet();
   }
@@ -160,7 +162,7 @@ export class LiveSession {
   }
 
   async #hear(pcm, signal) {
-    if (this.closed || this.now() - this.openedAt > this.maxAgeMs) { this.close(); this.#connect(); }
+    if (!this.reuse || this.closed || this.now() - this.openedAt > this.maxAgeMs) { this.close(); this.#connect(); }
     await this.ready;
     const sec = pcm.length / SAMPLE_RATE;
     const gap = this.gapMs ?? (this.#recent() + sec > this.budgetSec ? 50 : 12);
