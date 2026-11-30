@@ -13,8 +13,9 @@ import * as hist from './history.js';
 import * as asr from './asr.js';
 import * as gemini from './gemini.js';
 import { LiveSession, tidyHeard, isQuota } from './gemini-live.js';
+import { planPieces, wavBytes, toBase64, transcribePiece, parseWords, cutAt, joinPieces, wordsToLines, tidySpeakers, BATCH_MODEL, OVERLAP_S } from './gembatch.js';
 import { lineOf, sameLine, findLine, suggestionsOf, pruned, withSuggestion, withoutSuggestion, clipBounds } from './gemqueue.js';
-import { SAMPLE_RATE, windows, isSilent, placePieces, mergeSentences, newTranscriptId } from './speech.js';
+import { SAMPLE_RATE, windows, isSilent, hasSpeech, placePieces, mergeSentences, newTranscriptId } from './speech.js';
 import { DOWNLOAD_MB, ENGINE } from './asr-model.js';
 
 // The page and its scripts must be one version. The offline worker takes each file from the network and falls back
@@ -118,10 +119,11 @@ function closeOnBackdrop(d) {
 }
 
 /** Shows a choice dialog; resolves with the chosen value, or null when dismissed. */
-function choose(title, text, buttons) {
+function choose(title, text, buttons, extra = null) {
   const d = $('#dlg-confirm');
   $('#confirm-title').textContent = title;
   $('#confirm-text').textContent = text;
+  $('#confirm-extra').replaceChildren(...(extra ? [extra] : []));
   const actions = $('#confirm-actions');
   actions.replaceChildren();
   return new Promise((resolve) => {
@@ -356,7 +358,7 @@ async function renameDoc(id) {
   const run = live();
   if (run) {
     if (run !== doc) setTitle(run);
-    $('#asr-file-name').textContent = `${run.title} · ${langName(run.asr?.lang)}`;
+    $('#asr-file-name').textContent = `${run.title} · ${langName(run.asr?.lang)}${run.asr?.engine === 'gemini' ? ` · ${t('asrEngineGemini')}` : ''}`;
   }
   renderSaved();
 }
@@ -401,6 +403,7 @@ async function changeAsrLang(id, lang) {
   fresh.asr.lang = lang;
   fresh.asr.pieces = [];
   fresh.asr.done = 0;
+  if (fresh.asr.engine === 'gemini') fresh.asr.gem = []; // heard in the old language
   fresh.transcript.language = lang;
   await store.putDoc(fresh);
   toRun(); // its run started during that save, with the old language
@@ -514,19 +517,53 @@ const asrPercent = (d) => {
 
 /** Shows the card: the button when this browser can transcribe, else why not. */
 async function setupAsr() {
-  const s = await asr.support();
+  // ?nowebgpu: the page as a browser without WebGPU sees it (Firefox on Linux, older Safari), to check that case here
+  const s = new URLSearchParams(location.search).has('nowebgpu') ? { ok: false, reason: 'asrNoWebgpu' } : await asr.support();
   ASR.ok = s.ok;
   ASR.why = s.ok ? '' : t(s.reason);
   $('#asr-card').hidden = false;
-  $('#drop').hidden = !s.ok;
   $('#set-model').hidden = !s.ok;
-  $('#asr-lang-field').hidden = !s.ok;
-  $('#asr-gentle-field').hidden = !s.ok;
   syncGentle();
   $('#asr-lang').value = ['sr', 'en'].includes(prefs.asrLang) ? prefs.asrLang : 'sr';
-  $('#asr-why').hidden = s.ok;
-  $('#asr-why').textContent = ASR.why;
+  syncEngine();
   await updateModelLine();
+}
+
+/** Which recognisers can run here: Whisper with WebGPU, Gemini with a saved key. */
+const engines = () => ({ whisper: ASR.ok, gemini: !!gemini.loadSettings() });
+
+/** The engine a new recording gets: the remembered choice while it can run, else the one that can. */
+function engineNow() {
+  const can = engines();
+  const want = prefs.asrEngine === 'gemini' ? 'gemini' : 'whisper';
+  if (can[want]) return want;
+  return can.whisper ? 'whisper' : can.gemini ? 'gemini' : null;
+}
+
+/**
+ * The card as the engines allow: the choice between them (each greyed out where it cannot run), the hint that says
+ * where the recording goes, and the drop area while either can run. Called again when the key is saved or removed.
+ */
+function syncEngine() {
+  const can = engines();
+  const now = engineNow();
+  const any = can.whisper || can.gemini;
+  $('#drop').hidden = !any;
+  $('#asr-lang-field').hidden = !any;
+  $('#asr-engine-field').hidden = !any;
+  for (const r of document.querySelectorAll('input[name="asr-engine"]')) {
+    r.disabled = !can[r.value];
+    r.checked = r.value === now;
+  }
+  $('#asr-hint').textContent = t(now === 'gemini' ? 'asrHintGemini' : 'asrHint');
+  const note = !can.gemini ? t('asrEngineNoKey') : !can.whisper ? t('asrEngineNoWebgpu') : '';
+  $('#asr-engine-note').textContent = note;
+  $('#asr-engine-note').hidden = !note || !any;
+  $('#asr-gentle-field').hidden = now !== 'whisper';
+  // Neither can run: why Whisper cannot, and that a Gemini key makes it work in this browser too (29 Nov 2026:
+  // Firefox showed only "use Chrome or Edge").
+  $('#asr-why').hidden = any;
+  $('#asr-why').textContent = `${ASR.why} ${t('asrOrGemini')}`;
 }
 
 /** The pause mode's two switches (start screen, progress dialog) show the one setting; on unless turned off. */
@@ -558,20 +595,21 @@ async function transcribeFiles(files) {
   const msg = $('#start-msg');
   const audio = files.filter(isAudio);
   if (!audio.length) { showMsg(msg, t('asrNotAudio'), true); return; }
-  if (!ASR.ok) { showMsg(msg, ASR.why || t('asrNoWebgpu'), true); return; }
+  if (!engineNow()) { showMsg(msg, `${ASR.why || t('asrNoWebgpu')} ${t('asrOrGemini')}`, true); return; }
   // The language is asked for every time, with the last choice as the main button: the selector on the start
   // screen is easy to overlook, and a wrong one is noticed only after the whole transcription (the user's wish,
-  // 27 Nov 2026).
-  const lang = await askAsrLang(audio);
-  if (!lang) return;
+  // 27 Nov 2026). The same question shows where the recording goes (this computer or Google), file by file.
+  const ans = await askAsrLang(audio);
+  if (!ans) return;
+  const { lang, engine } = ans;
   const busy = ASR.current != null || ASR.queue.length > 0;
-  if (!busy && !(await asr.modelState()).downloaded
+  if (engine === 'whisper' && !busy && !(await asr.modelState()).downloaded
     && !(await confirmBox(t('asrDownloadTitle'), t('asrDownloadText', DOWNLOAD_MB), t('asrDownload')))) return;
   const ids = [];
   let failed = null;
   for (const file of audio) {
     // A full disk fails the save: say so, stop there (the rest would fail too) and still queue what was stored.
-    try { ids.push(await addRecording(file, lang)); } catch (e) { failed = e; break; }
+    try { ids.push(await addRecording(file, lang, engine)); } catch (e) { failed = e; break; }
   }
   if (failed) {
     console.error(failed);
@@ -587,27 +625,55 @@ async function transcribeFiles(files) {
 }
 
 /**
- * Asks in which language [files] are, before anything is stored or transcribed. Returns "sr", "en", or null when
- * cancelled. The answer also becomes the selector's value, so the next question offers it first.
+ * Asks in which language [files] are, and which recogniser hears them, before anything is stored or transcribed.
+ * Returns {lang: "sr"|"en", engine: "whisper"|"gemini"}, or null when cancelled. The answers also become the
+ * card's choices, so the next question offers them first.
  */
 async function askAsrLang(files) {
   const sel = $('#asr-lang');
   const now = sel.value || 'sr';
+  const can = engines();
+  let engine = engineNow();
+  // where the recording goes, said for every file: Gemini sends it to Google (29 Nov 2026)
+  const box = el('div', 'field inline-field engine-field');
+  box.setAttribute('role', 'radiogroup');
+  box.setAttribute('aria-label', t('asrEngine'));
+  box.append(el('span', '', t('asrEngine')));
+  const note = el('p', 'muted small');
+  const showNote = () => { note.textContent = t(engine === 'gemini' ? 'asrHintGemini' : 'asrHint'); };
+  for (const e of ['whisper', 'gemini']) {
+    const lab = el('label', 'inline-check');
+    const r = el('input');
+    r.type = 'radio';
+    r.name = 'ask-engine';
+    r.value = e;
+    r.checked = e === engine;
+    r.disabled = !can[e];
+    r.addEventListener('change', () => { engine = e; showNote(); });
+    lab.append(r, document.createTextNode(' '), el('span', '', t(e === 'gemini' ? 'asrEngineGemini' : 'asrEngineWhisper')));
+    box.append(lab);
+  }
+  showNote();
+  const extra = el('div');
+  extra.append(box, note);
   const text = files.length === 1 ? t('asrLangAsk1', files[0].name) : t('asrLangAskN', files.length);
   const lang = await choose(t('asrLangAskTitle'), text, [
     { label: t('cancel'), value: null, cls: 'ghost' },
     ...['sr', 'en'].map((c) => ({ label: t(c === 'sr' ? 'asrLangSr' : 'asrLangEn'), value: c, cls: c === now ? 'primary' : '' })),
-  ]);
-  if (lang && lang !== now) {
+  ], extra);
+  if (!lang) return null;
+  if (lang !== now) {
     sel.value = lang;
     prefs.asrLang = lang;
-    savePrefs();
   }
-  return lang;
+  prefs.asrEngine = engine;
+  savePrefs();
+  syncEngine();
+  return { lang, engine };
 }
 
 /** Stores [file] as a new, not yet transcribed transcript in language [lang]; returns its id. */
-async function addRecording(file, lang) {
+async function addRecording(file, lang, engine = 'whisper') {
   const now = new Date();
   // The id is the second plus 4 random digits: two recordings of one batch could draw the same and the second
   // replaced the first without a word.
@@ -617,14 +683,15 @@ async function addRecording(file, lang) {
   const createdAt = file.lastModified || now.getTime(); // a recording's file date is when it was recorded
   const transcript = {
     id, title, createdAt, durationMs: 0, language: lang, segments: [], editedSegments: null, history: [],
-    origin: 'web', engine: ENGINE, sourceFile: file.name,
+    origin: 'web', engine: engine === 'gemini' ? `gemini:${BATCH_MODEL}` : ENGINE, sourceFile: file.name,
   };
   const fp = await fingerprint([]);
   const doc = {
     id, title, createdAt, durationMs: 0, transcript, loadedFp: fp, baseFp: fp, baseSegs: null, currentFp: fp,
     hasAudio: true, savedAt: Date.now(),
     // samples transcribed so far, the model's pieces and the language: what a resume continues from
-    asr: { done: 0, pieces: [], lang },
+    // ([gem]: the answers of Gemini's pieces so far, when Gemini hears it)
+    asr: engine === 'gemini' ? { done: 0, pieces: [], lang, engine, gem: [] } : { done: 0, pieces: [], lang },
   };
   const blob = file.type ? file : new Blob([file], { type: 'audio/mp4' });
   await store.putDocWithAudio(doc, blob);
@@ -745,17 +812,20 @@ function setAsrPhase(text, fraction) {
 
 /** Transcribes (or goes on transcribing) the stored transcript `id`, saving after every window. */
 async function runAsr(id) {
-  if (!ASR.ok) { notify(ASR.why || t('asrNoWebgpu'), true); return; }
   const doc = await store.getDoc(id);
   if (!doc?.asr) return;
+  const byGemini = doc.asr.engine === 'gemini';
+  if (!byGemini && !ASR.ok) { notify(ASR.why || t('asrNoWebgpu'), true); return; }
   if (ASR.stop) { $('#dlg-asr').close(); return; } // stopped while the record was read: it stays resumable
   ASR.running = true;
   ASR.doc = doc; // the copy this run saves after every window; a rename goes into it
   ASR.status = { text: '', fraction: null };
   const dlg = $('#dlg-asr');
   // The language it was added with: a resume keeps it, whatever the start screen's selector says now.
-  $('#asr-file-name').textContent = `${doc.title} · ${langName(doc.asr.lang)}`;
+  const nameLine = () => `${doc.title} · ${langName(doc.asr?.lang)}${byGemini ? ` · ${t('asrEngineGemini')}` : ''}`;
+  $('#asr-file-name').textContent = nameLine();
   $('#asr-lang-dlg').value = doc.asr.lang || 'sr';
+  $('#asr-gentle-dlg-field').hidden = byGemini; // the pauses are for the graphics card Whisper keeps busy
   $('#asr-detail').textContent = '';
   $('#asr-last').hidden = true;
   $('#asr-stop').disabled = false;
@@ -769,16 +839,17 @@ async function runAsr(id) {
     const lang = ASR.relang;
     ASR.relang = null;
     if (!lang || !doc.asr || lang === (doc.asr.lang || 'sr')) return;
-    Object.assign(doc.asr, { lang, pieces: [], done: 0 });
+    Object.assign(doc.asr, { lang, pieces: [], done: 0 }, byGemini ? { gem: [] } : {});
     doc.transcript.language = lang;
     doc.savedAt = Date.now();
     await store.putDoc(doc);
-    $('#asr-file-name').textContent = `${doc.title} · ${langName(lang)}`;
+    $('#asr-file-name').textContent = nameLine();
     $('#asr-lang-dlg').value = lang;
     $('#asr-last').hidden = true;
     if ($('#editor').hidden) renderSaved();
   };
   try {
+    if (byGemini) { outcome = await runGemini(doc, applyRelang); return; }
     const downloading = !(await asr.modelState()).downloaded;
     setAsrPhase(t('asrLoadingModel'), null);
     if (!ASR.transcriber) ASR.transcriber = new asr.Transcriber();
@@ -884,8 +955,10 @@ async function runAsr(id) {
       outcome = 'failed';
       const text = /^network/.test(e.message || '') ? t('asrNetwork') : t('asrFailed', e.message || String(e));
       notify(`${doc.title}: ${text}`, true);
-      ASR.transcriber?.terminate();
-      ASR.transcriber = null;
+      if (!byGemini) { // Gemini's failures say nothing about the Whisper worker: it stays loaded for the next one
+        ASR.transcriber?.terminate();
+        ASR.transcriber = null;
+      }
     }
   } finally {
     // stopped before the change was applied: the recording still gets its new language, for when it is resumed
@@ -907,7 +980,11 @@ async function runAsr(id) {
     if (outcome === 'done' || outcome === 'empty') {
       if (watching) {
         await openDoc(id);
-        flash(outcome === 'done' ? t('asrDone', S.segs.length) : t('asrEmpty'), outcome === 'empty');
+        const done = outcome === 'done' ? t('asrDone', S.segs.length) : t('asrEmpty');
+        const hint = speakersHint(doc);
+        // the hint stays with the "done" line rather than being replaced by it (it is the one to act on)
+        if (hint) showMsg($('#ed-msg'), `${done} ${hint}`);
+        else flash(done, outcome === 'empty');
       } else {
         const n = doc.transcript.segments.length;
         notify(outcome === 'done' ? t('asrDoneOf', doc.title, n) : `${doc.title}: ${t('asrEmpty')}`, outcome === 'empty');
@@ -915,6 +992,130 @@ async function runAsr(id) {
     }
     if ($('#editor').hidden) await renderSaved();
   }
+}
+
+// ---------------- Gemini instead of Whisper (gembatch.js)
+
+// When the next piece may go. 29 Nov 2026, a free key: this model allows 10K tokens a minute and a 6-minute piece
+// is about 9K, so one piece a minute; three requests in two minutes showed "You have reached a rate limit".
+const GB = { nextAt: 0 };
+const GEM_PIECE_GAP_MS = 61000;
+// a limit error is waited out this many times in a row before the run stops (most likely the 25 a day are used up)
+const GEM_QUOTA_TRIES = 3;
+
+/** Waits until [until] (ms), telling the seconds left to [say]; false when stopped or the language changed. */
+async function waitTill(until, say) {
+  while (Date.now() < until) {
+    if (ASR.stop || ASR.relang) return false;
+    say(Math.ceil((until - Date.now()) / 1000));
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return !ASR.stop && !ASR.relang;
+}
+
+/** One stretch of the recording to Gemini, paced and tried again after a limit error: its words, or null if stopped. */
+async function gemPiece(key, pcm, fromMs, toMs, lang) {
+  const perMs = SAMPLE_RATE / 1000;
+  let why = 'asrGemWait';
+  for (let tries = 1; ; tries++) {
+    if (!(await waitTill(GB.nextAt, (sec) => { $('#asr-detail').textContent = t(why, sec); }))) return null;
+    $('#asr-detail').textContent = '';
+    GB.nextAt = Date.now() + GEM_PIECE_GAP_MS;
+    const slice = pcm.subarray(Math.floor(fromMs * perMs), Math.ceil(toMs * perMs));
+    try {
+      return parseWords(await transcribePiece(key, toBase64(wavBytes(slice)), { lang }), fromMs);
+    } catch (e) {
+      // what the browser and gembatch.js say in English, in the page's words
+      if (e?.name === 'TypeError') throw new Error(t('asrGemNetwork'));
+      if (e?.bad) throw new Error(t('asrGemBad'));
+      if (!e.quota) throw e;
+      if (tries >= GEM_QUOTA_TRIES) throw new Error(t('asrGemLimit'));
+      why = 'asrGemRetry';
+    }
+  }
+}
+
+/**
+ * The run of a recording Gemini hears (runAsr hands it over): pieces of at most 6 minutes, each answer saved as it
+ * comes so a stop or a reload goes on from the next piece, then the words become lines with speakers. Returns the
+ * outcome as runAsr reports it.
+ */
+async function runGemini(doc, applyRelang) {
+  const g = gemini.loadSettings();
+  if (!g) throw new Error(t('gemNoKey'));
+  setAsrPhase(t('asrDecoding'), null);
+  let pcm;
+  try {
+    pcm = await asr.decodeAudio(await store.getAudio(doc.id));
+  } catch (e) {
+    throw new Error(t('asrBadAudio', e.message || String(e)));
+  }
+  const durMs = Math.round((pcm.length / SAMPLE_RATE) * 1000);
+  doc.durationMs = durMs;
+  doc.transcript.durationMs = durMs;
+  const st = doc.asr;
+  const toMs = (samples) => Math.round((samples / SAMPLE_RATE) * 1000);
+  for (let again = true; again;) {
+    again = false;
+    await applyRelang();
+    st.gem ??= [];
+    const lang = st.lang || 'sr';
+    const plan = planPieces(pcm).map((p) => ({ from: toMs(p.from), to: toMs(p.to) }));
+    for (let k = 0; k < plan.length; k++) {
+      if (ASR.stop) break;
+      if (ASR.relang) { again = true; break; }
+      const p = plan[k];
+      let first = st.gem.find((x) => x.planned === p.from);
+      if (first && first.restFrom == null) continue; // heard before a stop or a reload
+      setAsrPhase(t('asrGemPiece', k + 1, plan.length), k / plan.length);
+      if (!first) {
+        const words = await gemPiece(g.key, pcm, p.from, p.to, lang);
+        if (!words || ASR.relang) { if (ASR.relang) again = true; break; }
+        first = { planned: p.from, from: p.from, to: p.to, words };
+        // An answer can stop halfway and still say "completed" (gembatch.js): it is kept at once, marked with where
+        // the rest starts, so a stop while the rest waits its turn loses nothing that was heard.
+        const cut = cutAt(words, p.from, p.to, (x, y) => hasSpeech(pcm, x, y));
+        if (cut != null) { first.to = Math.max(p.from + 1, cut); first.restFrom = cut; }
+        st.gem.push(first);
+        doc.savedAt = Date.now();
+        await store.putDoc(doc);
+      }
+      const got = [first];
+      if (first.restFrom != null) {
+        $('#asr-last').textContent = t('asrGemCut');
+        $('#asr-last').hidden = false;
+        // the rest overlaps what was heard, as the next piece does
+        const from = Math.max(p.from, first.restFrom - OVERLAP_S * 1000);
+        const rest = await gemPiece(g.key, pcm, from, p.to, lang);
+        if (!rest || ASR.relang) { if (ASR.relang) again = true; break; }
+        delete first.restFrom;
+        got.push({ planned: null, from, to: p.to, words: rest });
+        st.gem.push(got[1]);
+      }
+      st.done = Math.round((p.to / 1000) * SAMPLE_RATE);
+      doc.savedAt = Date.now();
+      await store.putDoc(doc);
+      const tail = got.at(-1).words.slice(-14).map((w) => w.text).join(' ');
+      if (tail) { $('#asr-last').textContent = display(tail, lang); $('#asr-last').hidden = false; }
+      setAsrPhase(t('asrGemPiece', Math.min(k + 2, plan.length), plan.length), (k + 1) / plan.length);
+    }
+    if (ASR.relang && !ASR.stop) again = true;
+  }
+  if (ASR.stop) return 'stopped';
+  // the words as lines; the speakers as the transcript's own, marked as found by the machine ("auto")
+  const words = tidySpeakers(joinPieces([...st.gem].sort((a, b) => a.from - b.from)));
+  const tr = doc.transcript;
+  const ids = [];
+  const segs = wordsToLines(words).map((l) => {
+    while (ids.length <= l.speaker) ids.push(spk.addSpeaker(tr));
+    return { start: l.start, end: l.end, text: l.text, speaker: ids[l.speaker], speakerBy: 'auto' };
+  });
+  tr.segments = segs;
+  delete doc.asr;
+  const fp = await fingerprint(segs);
+  Object.assign(doc, { loadedFp: fp, baseFp: fp, currentFp: fp, savedAt: Date.now() });
+  await store.putDoc(doc);
+  return segs.length ? 'done' : 'empty';
 }
 
 /** "Zaustavi": ends the current run after its window and empties the queue; all stay resumable from the list. */
@@ -966,6 +1167,9 @@ async function openDoc(id) {
   $('#meta').textContent = metaLine(doc.transcript);
   setSaveState('');
   showMsg($('#ed-msg'), '');
+  clearTimeout(edMsgTimer); // a message left from before must not clear this transcript's one
+  const hint = speakersHint(doc);
+  if (hint) showMsg($('#ed-msg'), hint);
   stopAudio();
   const blob = doc.hasAudio ? await store.getAudio(id) : null;
   const audio = $('#audio');
@@ -984,6 +1188,17 @@ async function openDoc(id) {
   renderLines();
   updateTime();
   window.scrollTo(0, 0);
+}
+
+/**
+ * For a transcript Gemini made with three or more speakers, none named yet: the hint to merge those that are one
+ * person, else ''. Gemini can split one voice in two (29 Nov 2026, Milica 3: the interviewer's reactions and
+ * questions came as two speakers within one piece), and its API cannot be told how many there are.
+ */
+function speakersHint(doc) {
+  const people = spk.speakerList(doc?.transcript);
+  const byGemini = String(doc?.transcript?.engine || '').startsWith('gemini:');
+  return byGemini && people.length >= 3 && people.every((p) => !p.name) ? t('gemSpeakersHint', people.length) : '';
 }
 
 /** "Petar (+381…) · date · dolazni · 04:24" for a call, or null. */
@@ -1968,6 +2183,7 @@ async function saveGemini() {
     $('#gem-key').placeholder = t('gemKeySaved', gemini.maskKey(key));
     $('#gem-model').disabled = false;
     $('#gem-clear').hidden = false;
+    syncEngine();
     showMsg(msg, t('gemSaved', model));
   } catch (e) {
     console.error(e);
@@ -1979,6 +2195,7 @@ async function saveGemini() {
 
 function clearGemini() {
   gemini.clearSettings();
+  syncEngine();
   openSettings();
   showMsg($('#gem-msg'), t('gemCleared'));
 }
@@ -2551,6 +2768,9 @@ function wire() {
   window.addEventListener('beforeunload', (e) => { if (ASR.current != null || ASR.queue.length || GQ.items.length) { e.preventDefault(); e.returnValue = ''; } });
   $('#asr-delete-model').addEventListener('click', deleteModel);
   $('#asr-lang').addEventListener('change', (e) => { prefs.asrLang = e.target.value; savePrefs(); });
+  for (const r of document.querySelectorAll('input[name="asr-engine"]')) {
+    r.addEventListener('change', () => { if (r.checked) { prefs.asrEngine = r.value; savePrefs(); syncEngine(); } });
+  }
   for (const box of [$('#asr-gentle'), $('#asr-gentle-dlg')]) {
     box.addEventListener('change', () => { prefs.asrGentle = box.checked; savePrefs(); syncGentle(); });
   }

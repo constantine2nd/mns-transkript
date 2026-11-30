@@ -468,3 +468,10 @@ progress { width: 100%; height: 8px; accent-color: var(--brand-strong); }
 .inline-field { flex-direction: row; align-items: center; gap: 8px; margin: 8px 0 0; }
 .field input, .field select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); }
 .dlg h3 { font-size: 1rem; margin: 14px 0 4px; }
+
+/* 2.8.0: the choice between the local Whisper and Gemini, on the card and in the per-file question */
+.engine-field { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
+#confirm-extra:empty { display: none; }
+#confirm-extra { margin: 0 0 12px; }
+.engine-field input[type="radio"] { padding: 0; margin: 0; }
+.inline-check:has(input:disabled) { color: var(--muted); cursor: default; } /* an engine that cannot run here looks it */
