@@ -13,10 +13,15 @@ export function canShareFile(file, nav = globalThis.navigator) {
   try { return typeof nav?.share === 'function' && !!nav.canShare?.({ files: [file] }); } catch { return false; }
 }
 
-/** [file] with its type stripped of parameters ("text/plain;charset=utf-8" → "text/plain"); the same file otherwise. */
+/**
+ * [file] with the type Chrome on Android shares it under: without parameters ("text/plain;charset=utf-8" →
+ * "text/plain"), and an .m4a as "audio/x-m4a" (2 Dec 2026, on the phone: refused as "audio/mp4", shared as
+ * "audio/x-m4a"); the same file when nothing changes.
+ */
 export function plainTypeFile(file) {
   const type = String(file?.type ?? '');
-  const base = type.split(';')[0].trim();
+  let base = type.split(';')[0].trim();
+  if (/\.m4a$/i.test(String(file?.name ?? '')) && /^(audio|video)\/mp4$/i.test(base)) base = 'audio/x-m4a';
   if (base === type || typeof File !== 'function') return file;
   return new File([file], file.name, { type: base, lastModified: file.lastModified });
 }
