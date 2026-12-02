@@ -2205,42 +2205,60 @@ function writeExport(kind, cols) {
 /**
  * Hands [file] on: the system's share window where the browser has one; else (Chrome on Linux), or when the browser
  * wants a fresh click, a choice of "Podeli…", "Kopiraj tekst" ([text], when there is one) and "Sačuvaj fajl".
+ * When the browser refuses the file itself (Chrome on Android with a .docx or a .zip, 2 Dec 2026), or the second try
+ * fails too, the choice is "Kopiraj tekst" and "Sačuvaj fajl" only, saying the browser does not share this file.
  */
 async function offerFile(file, { title = file.name, text = '' } = {}) {
   const msg = $('#start-msg');
   try {
-    const first = await shareFile(file, { title });
-    if (first === 'shared' || first === 'cancelled') return;
-    const can = first === 'expired';
-    const pick = await choose(t('shareTitle', title), t(can ? 'shareReady' : 'shareNoSystem', file.name), [
-      { label: t('cancel'), value: null, cls: 'ghost' },
-      ...(text ? [{ label: t('shareCopy'), value: 'copy' }] : []),
-      { label: t('shareSave'), value: 'save', cls: can ? '' : 'primary' },
-      ...(can ? [{ label: t('shareSystem'), value: 'share', cls: 'primary' }] : []),
-    ]);
-    if (pick === 'share') await shareFile(file, { title });
-    else if (pick === 'save') { downloadBlob(file, file.name); showMsg(msg, t('shareSaved', file.name)); }
-    else if (pick === 'copy') {
-      await navigator.clipboard.writeText(text);
-      showMsg(msg, t('shareCopied'));
+    let result = await shareFile(file, { title });
+    for (let tries = 1; ; tries++) {
+      if (result === 'shared' || result === 'cancelled') return;
+      const can = result === 'expired' && tries === 1;           // one fresh-click retry, never a loop of them
+      const why = can ? 'shareReady' : result === 'unsupported' ? 'shareNoSystem' : 'shareRefused';
+      const pick = await choose(t('shareTitle', title), t(why, file.name), [
+        { label: t('cancel'), value: null, cls: 'ghost' },
+        ...(text ? [{ label: t('shareCopy'), value: 'copy' }] : []),
+        { label: t('shareSave'), value: 'save', cls: can ? '' : 'primary' },
+        ...(can ? [{ label: t('shareSystem'), value: 'share', cls: 'primary' }] : []),
+      ]);
+      if (pick !== 'share') { await deliverPick(pick); return; }
+      result = await shareFile(file, { title });
     }
   } catch (e) {
     console.error(e);
     showMsg(msg, t('shareFailed', e?.message || String(e)), true);
   }
+
+  async function deliverPick(pick) {
+    if (pick === 'save') { downloadBlob(file, file.name); showMsg(msg, t('shareSaved', file.name)); }
+    else if (pick === 'copy') {
+      await navigator.clipboard.writeText(text);
+      showMsg(msg, t('shareCopied'));
+    }
+  }
 }
 
 /** "Podeli" on a saved transcript: which file, then offerFile. */
 async function shareDoc(d) {
+  // 2 Dec 2026: the recording on its own as well, as it is stored (an uploaded .mp3 stays .mp3, a microphone
+  // recording is .webm): Chrome on Android shares those, but not the .zip it was otherwise only in
+  const audio = d.hasAudio ? await store.getAudio(d.id).catch(() => null) : null;
+  const audioExt = audio ? audioEntry(audio.type, d.transcript.sourceFile).split('.').pop() : '';
   const kind = await choose(t('shareTitle', d.title || d.id), t('shareWhat'), [
     { label: t('cancel'), value: null, cls: 'ghost' },
     { label: t('shareTxt'), value: 'txt', cls: 'primary' },
     { label: t('shareDocx'), value: 'docx' },
+    ...(audio ? [{ label: t('shareAudio', audioExt), value: 'audio' }] : []),
     { label: t('sharePack'), value: 'zip' },
   ]);
   if (!kind) return;
   // the plain text goes along for "Kopiraj tekst", whatever the file is
   const plain = await new Response(exportFile(d, 'txt', { time: false, speaker: true }).blob).text();
+  if (kind === 'audio') {
+    await offerFile(new File([audio], `${baseName(d.title)}.${audioExt}`, { type: audio.type }), { title: d.title, text: plain });
+    return;
+  }
   if (kind === 'zip') {
     await exportDoc(d, d.transcript.editedSegments ?? null, (blob, name) => offerFile(new File([blob], name, { type: blob.type }), { title: d.title, text: plain }));
     return;

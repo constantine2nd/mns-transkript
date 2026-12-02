@@ -2,24 +2,41 @@
 // Windows, Mac, Android and ChromeOS browsers open their share window (mail, WhatsApp, Viber, Drive…) with the file;
 // Chrome on Linux has no navigator.share (checked 1 Dec 2026), so there the page offers "Kopiraj tekst" and
 // "Sačuvaj fajl" instead (app.js offerFile).
+//
+// 2 Dec 2026, checked on a phone (Chrome 158, Android): canShare says yes to every file, but share() refuses some at
+// once with NotAllowedError "Permission denied": a .txt typed "text/plain;charset=utf-8" (the same file as plain
+// "text/plain" is shared), a .docx and a .zip; an .mp3 ("audio/mpeg") is shared. So the type is sent without its
+// parameters, and a NotAllowedError while the click still counts is a refusal of the file, not an expired click.
 
 /** Whether this browser can share [file] through the system's window. */
 export function canShareFile(file, nav = globalThis.navigator) {
   try { return typeof nav?.share === 'function' && !!nav.canShare?.({ files: [file] }); } catch { return false; }
 }
 
+/** [file] with its type stripped of parameters ("text/plain;charset=utf-8" → "text/plain"); the same file otherwise. */
+export function plainTypeFile(file) {
+  const type = String(file?.type ?? '');
+  const base = type.split(';')[0].trim();
+  if (base === type || typeof File !== 'function') return file;
+  return new File([file], file.name, { type: base, lastModified: file.lastModified });
+}
+
 /**
  * Shares [file] through the system's window: 'shared', 'cancelled' (the user closed it), 'unsupported' (no window
- * for files here) or 'expired' (the browser wants a fresh click: preparing the file took too long after the first).
+ * for files here), 'refused' (the browser will not share this kind of file, though the click still counts) or
+ * 'expired' (the browser wants a fresh click: preparing the file took too long after the first).
  */
 export async function shareFile(file, { title = '', text = '' } = {}, nav = globalThis.navigator) {
-  if (!canShareFile(file, nav)) return 'unsupported';
+  const f = plainTypeFile(file);
+  if (!canShareFile(f, nav)) return 'unsupported';
+  // read before the call: share() uses up the click (2 Dec 2026, on the phone isActive was false after the refusal)
+  const active = !!nav.userActivation?.isActive;
   try {
-    await nav.share({ files: [file], title, ...(text ? { text } : {}) });
+    await nav.share({ files: [f], title, ...(text ? { text } : {}) });
     return 'shared';
   } catch (e) {
     if (e?.name === 'AbortError') return 'cancelled';
-    if (e?.name === 'NotAllowedError') return 'expired';
+    if (e?.name === 'NotAllowedError') return active ? 'refused' : 'expired';
     throw e;
   }
 }
