@@ -45,3 +45,9 @@ export async function shareFile(file, { title = '', text = '' } = {}, nav = glob
     throw e;
   }
 }
+
+/** Whether [head] (a file's first bytes) starts an MP3: an ID3 tag, or an MPEG audio Layer III frame sync. */
+export function isMp3Bytes(head) {
+  if (head?.length >= 3 && head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) return true; // "ID3"
+  return head?.length >= 2 && head[0] === 0xff && (head[1] & 0xe6) === 0xe2;                     // sync, Layer III
+}

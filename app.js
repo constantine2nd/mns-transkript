@@ -14,7 +14,7 @@ import * as asr from './asr.js';
 import * as gemini from './gemini.js';
 import * as usage from './usage.js';
 import { setupRecorder, recBusy, liveYield } from './rec.js';
-import { shareFile } from './share.js';
+import { shareFile, isMp3Bytes } from './share.js';
 import { nextReset } from './tts.js';
 import { LiveSession, tidyHeard, isQuota } from './gemini-live.js';
 import { planPieces, wavBytes, toBase64, transcribePiece, parseWords, cutAt, joinPieces, wordsToLines, tidySpeakers, BATCH_MODEL, OVERLAP_S } from './gembatch.js';
@@ -2239,24 +2239,51 @@ async function offerFile(file, { title = file.name, text = '' } = {}) {
   }
 }
 
+/**
+ * A transcript's recording as an MP3 Blob: [audio] itself when its bytes are an MP3 (not its name: a "….mp3" on the
+ * phone was an MP4), else decoded and encoded in the MP3 worker, with "Pravim MP3… n%" in the start message; null
+ * (and a message) when that fails.
+ */
+async function recordingMp3(audio) {
+  if (isMp3Bytes(new Uint8Array(await audio.slice(0, 4).arrayBuffer()))) return audio;
+  const msg = $('#start-msg');
+  try {
+    showMsg(msg, t('artMp3Busy', 0));
+    const pcm = await asr.decodeAudio(audio);
+    const { encodeInWorker } = await import('./mp3.js');
+    const job = encodeInWorker(new Blob([wavBytes(pcm, SAMPLE_RATE)], { type: 'audio/wav' }), {
+      makeWorker: () => new Worker(new URL('./mp3-worker.js', import.meta.url), { type: 'module' }),
+      onProgress: (f) => showMsg(msg, t('artMp3Busy', Math.floor(f * 100))),
+    });
+    const mp3 = await job.promise;
+    showMsg(msg, '');
+    return mp3;
+  } catch (e) {
+    console.warn(e);
+    showMsg(msg, t('shareMp3Failed'), true);
+    return null;
+  }
+}
+
 /** "Podeli" on a saved transcript: which file, then offerFile. */
 async function shareDoc(d) {
-  // 2 Dec 2026: the recording on its own as well, as it is stored (an uploaded .mp3 stays .mp3, a microphone
-  // recording is .webm): Chrome on Android shares those, but not the .zip it was otherwise only in
+  // 2 Dec 2026: the recording on its own as well (Chrome on Android shares neither the .zip it was otherwise only in
+  // nor, usefully, an .m4a or .webm: Viber showed those as a video with "Download error"), always as an MP3: one
+  // that is an MP3 already as it is, any other decoded (16 kHz mono, as for Whisper) and encoded as the articles' MP3
   const audio = d.hasAudio ? await store.getAudio(d.id).catch(() => null) : null;
-  const audioExt = audio ? audioEntry(audio.type, d.transcript.sourceFile).split('.').pop() : '';
   const kind = await choose(t('shareTitle', d.title || d.id), t('shareWhat'), [
     { label: t('cancel'), value: null, cls: 'ghost' },
     { label: t('shareTxt'), value: 'txt', cls: 'primary' },
     { label: t('shareDocx'), value: 'docx' },
-    ...(audio ? [{ label: t('shareAudio', audioExt), value: 'audio' }] : []),
+    ...(audio ? [{ label: t('shareAudio'), value: 'audio' }] : []),
     { label: t('sharePack'), value: 'zip' },
   ]);
   if (!kind) return;
   // the plain text goes along for "Kopiraj tekst", whatever the file is
   const plain = await new Response(exportFile(d, 'txt', { time: false, speaker: true }).blob).text();
   if (kind === 'audio') {
-    await offerFile(new File([audio], `${baseName(d.title)}.${audioExt}`, { type: audio.type }), { title: d.title, text: plain });
+    const mp3 = await recordingMp3(audio);
+    if (mp3) await offerFile(new File([mp3], `${baseName(d.title)}.mp3`, { type: 'audio/mpeg' }), { title: d.title, text: plain });
     return;
   }
   if (kind === 'zip') {
