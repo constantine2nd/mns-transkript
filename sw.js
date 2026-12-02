@@ -6,7 +6,8 @@ const PREFIX = `${self.BRAND.storage}-`;
 const VERSION = `${PREFIX}${self.APP_VERSION}`;
 const SHELL = [
   './', 'index.html', 'version.js', 'theme.js', 'install.js', 'style.css', 'app.js', 'i18n.js', 'zip.js', 'bundle.js', 'ai.js', 'text.js', 'store.js', 'history.js',
-  'speech.js', 'asr.js', 'asr-model.js', 'asr-worker.js', 'opfs.js', 'gemini.js', 'docx.js', 'speakers.js', 'merge.js', 'gemini-live.js', 'gemqueue.js', 'gembatch.js',
+  'speech.js', 'asr.js', 'asr-model.js', 'asr-worker.js', 'opfs.js', 'gemini.js', 'docx.js', 'speakers.js', 'merge.js', 'gemini-live.js', 'gemqueue.js', 'gembatch.js', 'usage.js', 'rec.js', 'rec-tap.js', 'share.js',
+  'article.js', 'reading.js', 'tts.js', 'tts-run.js', 'article-view.js', 'presets.js', 'voices.js',
   'brand.js', 'brand.css', 'manifest.webmanifest', self.BRAND.logo, ...self.BRAND.icons,
 ];
 
@@ -30,9 +31,10 @@ self.addEventListener('fetch', (e) => {
     const key = req.mode === 'navigate' ? new URL('index.html', self.registration.scope).href : req;
     // Network first, the cache only when offline. Serving the cache first and refreshing behind it mixed old and
     // new modules after a release (25 Nov 2026: editing stopped working until the cache caught up).
+    // Only whole answers (200) are kept: Cache.put refuses a 206, and a media element's Range request gets one (article-tts-samples, 1 Dec 2026).
     try {
       const res = await fetch(req, { cache: 'no-cache' });
-      if (res.ok && res.type === 'basic') e.waitUntil(cache.put(key, res.clone()));
+      if (res.status === 200 && res.type === 'basic') e.waitUntil(cache.put(key, res.clone()));
       return res;
     } catch {
       return (await cache.match(key, { ignoreSearch: true })) || new Response('Offline', { status: 503, statusText: 'Offline' });

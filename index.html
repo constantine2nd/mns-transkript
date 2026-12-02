@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="sr-Latn" data-v="2.8.0 · 2026-11-30">
+<html lang="sr-Latn" data-v="2.16.0 · 2026-12-02">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,7 +24,7 @@
       <img class="logo" src="brand/logo.png" alt="Moj Novi Sad" width="48" height="47">
       <div class="brand-text">
         <span class="app-name" data-i18n="appShort"></span>
-        <span class="privacy" data-i18n="privacy"></span>
+        <span class="privacy"><span data-i18n="privacyShort"></span> <button id="privacy-more" class="link-btn" type="button" data-i18n="privacyMore"></button></span>
         <span class="version" id="app-version"></span>
       </div>
       <button id="asr-pill" class="btn small asr-pill" type="button" data-i18n-title="asrPillHint" hidden></button>
@@ -37,8 +37,13 @@
   <main id="start" class="view">
     <h1 class="sr-only" data-i18n="appName"></h1>
     <p id="start-msg" class="msg" role="status" hidden></p>
+    <div class="start-tabs" role="tablist" data-i18n-aria="startTabs">
+      <button id="tab-asr" class="start-tab" type="button" role="tab" aria-controls="panel-asr" data-tab="asr" data-i18n="asrTitle"></button>
+      <button id="tab-art" class="start-tab" type="button" role="tab" aria-controls="panel-art" data-tab="art" data-i18n="artTitle"></button>
+    </div>
+    <div id="panel-asr" class="start-panel" role="tabpanel" aria-labelledby="tab-asr">
     <section id="asr-card" class="asr-card" hidden>
-      <h2 data-i18n="asrTitle"></h2>
+      <h2 class="sr-only" data-i18n="asrTitle"></h2>
       <p id="asr-hint" class="muted" data-i18n="asrHint"></p>
       <div id="asr-engine-field" class="field inline-field engine-field" role="radiogroup" aria-labelledby="asr-engine-label" hidden>
         <span id="asr-engine-label" data-i18n="asrEngine"></span>
@@ -54,11 +59,22 @@
       </label>
       <label id="asr-gentle-field" class="inline-check" data-i18n-title="asrGentleHint" hidden><input id="asr-gentle" type="checkbox"> <span data-i18n="asrGentle"></span></label>
       <!-- Audio or a phone package dropped anywhere on this screen is taken; this area is where the eye goes. -->
+      <!-- Two ways to start, as two cards side by side (one above the other on a narrow screen), 1 Dec 2026: a file
+           (dropped anywhere on this screen or picked) and a recording from the microphone. -->
+      <div class="start-choices">
       <div id="drop" class="drop" hidden>
+        <span class="rec-card-icon" aria-hidden="true">📂</span>
         <span class="drop-hint" data-i18n="asrDropHint"></span>
         <button id="asr-pick" class="btn primary" type="button" data-i18n="asrPick"></button>
         <input id="asr-file" type="file" multiple accept="audio/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.flac,.amr,.3gp" hidden>
       </div>
+      <div id="rec-row" class="rec-card" hidden>
+        <span class="rec-card-icon" aria-hidden="true">🎙</span>
+        <span class="drop-hint" data-i18n="recCardHint"></span>
+        <button id="rec-open" class="btn primary" type="button" data-i18n="recOpen"></button>
+      </div>
+      </div>
+      <div id="rec-left" hidden></div>
       <p id="asr-model" class="muted small"></p>
       <p id="asr-why" class="asr-why" hidden></p>
     </section>
@@ -74,6 +90,18 @@
       <ul id="saved-list" class="saved-list"></ul>
       <p id="saved-empty" class="muted" data-i18n="savedEmpty" hidden></p>
     </section>
+    </div>
+    <div id="panel-art" class="start-panel" role="tabpanel" aria-labelledby="tab-art" hidden>
+    <section id="art-card" class="asr-card art-card">
+      <h2 class="sr-only" data-i18n="artTitle"></h2>
+      <p class="muted" data-i18n="artHint"></p>
+      <div class="saved-actions art-actions">
+        <button id="art-paste" class="btn primary" type="button" data-i18n="artNew"></button>
+      </div>
+      <ul id="art-list" class="saved-list"></ul>
+      <p id="art-empty" class="muted" data-i18n="artEmptyList" hidden></p>
+    </section>
+    </div>
   </main>
 
   <main id="editor" class="view" hidden>
@@ -137,6 +165,114 @@
     <div id="spk-menu" class="menu spk-menu" hidden></div>
   </main>
 
+  <main id="article" class="view" hidden>
+    <div class="ed-head">
+      <button id="art-back" class="btn ghost" type="button" data-i18n="back"></button>
+      <div class="ed-title">
+        <h1 id="art-title"></h1>
+        <p id="art-meta" class="muted"></p>
+      </div>
+    </div>
+    <p id="art-key" class="msg" hidden><span data-i18n="artNoKey"></span> <button id="art-settings" class="btn small" type="button" data-i18n="artOpenSettings"></button></p>
+    <section id="art-listen" class="art-step art-listen" hidden>
+      <h2 data-i18n="artListen"></h2>
+      <audio id="art-audio" controls preload="metadata" hidden></audio>
+      <button id="art-download" class="btn" type="button" data-i18n="artDownload" hidden></button>
+      <button id="art-download-mp3" class="btn" type="button" data-i18n="artDownloadMp3" data-i18n-title="artMp3Credit" hidden></button>
+    </section>
+    <section class="art-step">
+      <h2 data-i18n="artStepVoice"></h2>
+      <div class="toolbar art-setup">
+        <label class="field inline-field"><span data-i18n="artVoice"></span> <select id="art-voice"></select></label>
+        <button id="art-voices-article" class="btn ghost small" type="button" data-i18n="artVoicesOpen"></button>
+        <button id="art-try" class="btn ghost small" type="button" data-i18n="artTry"></button>
+      </div>
+      <div class="toolbar art-setup">
+        <label class="field inline-field"><span data-i18n="artUse"></span> <select id="art-use"></select></label>
+        <details id="art-use-more" class="more-menu">
+          <summary class="btn ghost small" data-i18n-title="artUseMore" data-i18n-aria="artUseMore">⋯</summary>
+          <div class="more-list">
+            <button id="art-use-copy" class="btn ghost small" type="button" data-i18n="artUseCopy" hidden></button>
+            <button id="art-use-edit" class="btn ghost small" type="button" data-i18n="artUseEdit" hidden></button>
+            <button id="art-use-delete" class="btn ghost small" type="button" data-i18n="artUseDelete" hidden></button>
+          </div>
+        </details>
+      </div>
+      <p id="art-changed" class="msg" hidden><span></span> <button id="art-apply" class="btn small" type="button" data-i18n="artApply"></button></p>
+      <details class="art-details">
+        <summary data-i18n="artDetails"></summary>
+        <p id="art-fixed" class="muted"></p>
+        <p id="art-style" class="muted" hidden></p>
+        <p id="art-ije" class="muted" role="status" hidden></p>
+      </details>
+      <section id="art-try-box" class="art-try-box" hidden>
+        <p id="art-try-head" class="muted"></p>
+        <ul id="art-try-results" class="art-try-results"></ul>
+      </section>
+    </section>
+    <details id="art-text-box" class="art-step art-text-box" open>
+      <summary><h2 data-i18n="artStepText"></h2> <span class="muted" data-i18n="artStepTextHint"></span></summary>
+      <label class="field"><span class="sr-only" data-i18n="artPreview"></span>
+        <textarea id="art-preview" class="art-preview" rows="18" spellcheck="false"></textarea>
+      </label>
+      <div id="art-warn" class="art-warn" role="status" hidden></div>
+      <div class="toolbar">
+        <button id="art-reprepare" class="btn ghost" type="button" data-i18n="artReprepare"></button>
+      </div>
+    </details>
+    <div class="toolbar">
+      <button id="art-read" class="btn primary" type="button" data-i18n="artRead"></button>
+      <button id="art-stop" class="btn" type="button" data-i18n="artStop" hidden></button>
+    </div>
+    <p id="art-msg" class="msg" role="status" hidden></p>
+    <details id="art-parts" class="art-step art-parts" hidden>
+      <summary><h2 id="art-parts-head"></h2></summary>
+      <ol id="art-chunks" class="art-chunks"></ol>
+    </details>
+  </main>
+
+  <dialog id="dlg-rec" class="dlg" aria-labelledby="rec-title">
+    <h2 id="rec-title" data-i18n="recTitle"></h2>
+    <label id="rec-device-field" class="field" hidden><span data-i18n="recDevice"></span> <select id="rec-device"></select></label>
+    <label class="inline-check"><input id="rec-live-on" type="checkbox"> <span data-i18n="recLiveOn"></span></label>
+    <p id="rec-live-note" class="muted small"></p>
+    <label id="rec-lang-field" class="field inline-field" hidden><span data-i18n="asrLang"></span>
+      <select id="rec-lang">
+        <option value="sr" data-i18n="asrLangSr"></option>
+        <option value="en" data-i18n="asrLangEn"></option>
+      </select>
+    </label>
+    <div class="rec-live">
+      <span id="rec-dot" class="rec-dot" aria-hidden="true"></span>
+      <span id="rec-time" class="rec-time">0:00</span>
+      <span id="rec-state" class="muted" role="status"></span>
+    </div>
+    <div class="rec-level" aria-hidden="true"><span id="rec-level-bar"></span></div>
+    <div id="rec-live" class="rec-live-box" hidden>
+      <p id="rec-live-state" class="muted small" role="status"></p>
+      <div id="rec-live-lines" class="rec-live-lines"></div>
+    </div>
+    <p id="rec-msg" class="msg" role="status" hidden></p>
+    <p class="muted small" data-i18n="recHint"></p>
+    <div class="dlg-actions">
+      <button id="rec-discard" class="btn ghost" type="button" data-i18n="recDiscard" hidden></button>
+      <span class="spacer"></span>
+      <button id="rec-close" class="btn" type="button" data-close data-i18n="close"></button>
+      <button id="rec-start" class="btn primary" type="button" data-i18n="recStart"></button>
+      <button id="rec-pause" class="btn" type="button" hidden></button>
+      <button id="rec-done" class="btn primary" type="button" data-i18n="recDone" hidden></button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-privacy" class="dlg" aria-labelledby="privacy-title">
+    <h2 id="privacy-title" data-i18n="privacyTitle"></h2>
+    <p data-i18n="privacy"></p>
+    <p class="muted" data-i18n="gemPrivacy"></p>
+    <div class="dlg-actions">
+      <button class="btn primary" type="button" data-close data-i18n="ok"></button>
+    </div>
+  </dialog>
+
   <dialog id="dlg-confirm" class="dlg" aria-labelledby="confirm-title" aria-describedby="confirm-text">
     <h2 id="confirm-title"></h2>
     <p id="confirm-text"></p>
@@ -158,6 +294,97 @@
       <button class="btn ghost" type="button" data-close data-i18n="gemLineLater"></button>
       <button id="gem-line-drop" class="btn" type="button" data-i18n="gemLineDrop"></button>
       <button id="gem-line-accept" class="btn primary" type="button" data-i18n="gemLineAccept"></button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-art-paste" class="dlg wide" aria-labelledby="art-paste-title">
+    <h2 id="art-paste-title" data-i18n="artPasteTitle"></h2>
+    <label class="field"><span data-i18n="artPasteName"></span>
+      <input id="art-paste-name" type="text" maxlength="300" autocomplete="off">
+    </label>
+    <label class="field"><span data-i18n="artPasteText"></span>
+      <textarea id="art-paste-text" rows="14"></textarea>
+    </label>
+    <p class="art-paste-file">
+      <button id="art-import" class="btn small" type="button" data-i18n="artImport"></button>
+      <span class="muted" data-i18n="artImportDrop"></span>
+      <input id="art-file" type="file" accept=".md,.txt,text/markdown,text/plain" hidden>
+    </p>
+    <p id="art-paste-msg" class="msg warn" role="status" hidden></p>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" data-close data-i18n="cancel"></button>
+      <button id="art-paste-go" class="btn primary" type="button" data-i18n="artCreate"></button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-art-preset" class="dlg wide" aria-labelledby="art-preset-title">
+    <h2 id="art-preset-title"></h2>
+    <label class="field"><span data-i18n="artPresetName"></span>
+      <input id="art-preset-name" type="text" maxlength="60" autocomplete="off">
+    </label>
+    <label class="field"><span data-i18n="artPresetVoice"></span>
+      <select id="art-preset-voice"></select>
+    </label>
+    <label class="field"><span data-i18n="artPresetStyle"></span>
+      <textarea id="art-preset-style" maxlength="500" rows="5"></textarea>
+    </label>
+    <span id="art-preset-count" class="muted small"></span>
+    <p id="art-preset-cyr" class="muted" data-i18n="artPresetCyrNote"></p>
+    <label class="field"><span data-i18n="artPresetSpeed"></span>
+      <select id="art-preset-speed">
+        <option value="-10" data-i18n="artSpeedSlower"></option>
+        <option value="0" data-i18n="artSpeedNormal"></option>
+        <option value="10" data-i18n="artSpeedFaster"></option>
+      </select>
+    </label>
+    <label class="field"><span data-i18n="artPresetPause"></span>
+      <input id="art-preset-pause" type="number" min="0" max="3" step="0.1">
+    </label>
+    <label class="field"><span data-i18n="artPresetIntro"></span>
+      <select id="art-preset-intro">
+        <option value="naslovAutor" data-i18n="artIntroNaslovAutor"></option>
+        <option value="naslov" data-i18n="artIntroNaslov"></option>
+        <option value="bez" data-i18n="artIntroBez"></option>
+      </select>
+    </label>
+    <label class="inline-check"><input id="art-preset-source" type="checkbox"> <span data-i18n="artPresetSource"></span></label>
+    <p id="art-preset-ije" class="muted" data-i18n="artPresetIje"></p>
+    <p id="art-preset-msg" class="msg warn" role="status" hidden></p>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" data-close data-i18n="cancel"></button>
+      <button id="art-preset-save" class="btn primary" type="button" data-i18n="artPresetSave"></button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-art-voices" class="dlg wide art-voices-dlg" aria-labelledby="art-voices-title">
+    <h2 id="art-voices-title" data-i18n="artVoicesTitle"></h2>
+    <p class="muted small" data-i18n="artVoicesHint"></p>
+    <p id="art-voices-sentence" class="muted small" data-i18n="artSampleSentence" hidden></p>
+    <div class="toolbar art-voices-filters">
+      <label class="field inline-field"><span data-i18n="artVoicesGender"></span>
+        <select id="art-voices-gender">
+          <option value="all" data-i18n="artVoicesGenderAll"></option>
+          <option value="f" data-i18n="artVoiceFemale"></option>
+          <option value="m" data-i18n="artVoiceMale"></option>
+        </select></label>
+      <label class="field inline-field"><span data-i18n="artVoicesUse"></span> <select id="art-voices-use"></select></label>
+    </div>
+    <p id="art-voices-msg" class="msg warn" role="status" hidden></p>
+    <ul id="art-voices-list" class="art-voices-list"></ul>
+    <p id="art-voices-empty" class="muted" hidden><span data-i18n="artVoicesNone"></span>
+      <button id="art-voices-clear" class="btn small" type="button" data-i18n="artVoicesClear"></button></p>
+    <div class="dlg-actions"><button class="btn primary" type="button" data-close data-i18n="close"></button></div>
+  </dialog>
+
+  <dialog id="dlg-art-try" class="dlg wide art-try-dlg" aria-labelledby="art-try-title">
+    <h2 id="art-try-title" data-i18n="artTryTitle"></h2>
+    <p class="muted small" data-i18n="artTryHint"></p>
+    <p id="art-try-sample" class="muted small"></p>
+    <ul id="art-try-voices" class="art-try-voices"></ul>
+    <p id="art-try-count" class="muted" role="status"></p>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" data-close data-i18n="cancel"></button>
+      <button id="art-try-go" class="btn primary" type="button" data-i18n="artTryGo"></button>
     </div>
   </dialog>
 
@@ -207,29 +434,50 @@
     </div>
   </dialog>
 
-  <dialog id="dlg-settings" aria-labelledby="settings-title" class="dlg">
+  <dialog id="dlg-settings" aria-labelledby="settings-title" class="dlg set-dlg" data-tab="general">
     <h2 id="settings-title" data-i18n="settings"></h2>
-    <h3 data-i18n="themeTitle"></h3>
-    <label class="field"><span data-i18n="themeChoose"></span>
-      <select id="theme-select">
-        <option value="system" data-i18n="themeSystem"></option>
-        <option value="light" data-i18n="themeLight"></option>
-        <option value="dark" data-i18n="themeDark"></option>
-      </select>
-    </label>
-    <section id="set-model" hidden>
-      <h3 data-i18n="asrModelTitle"></h3>
-      <p id="set-model-text" class="muted"></p>
-      <button id="asr-delete-model" class="btn ghost small" type="button" data-i18n="asrDeleteModel" hidden></button>
-    </section>
-    <h3 data-i18n="gemTitle"></h3>
-    <p class="muted" data-i18n="gemText"></p>
-    <label class="field"><span data-i18n="gemKey"></span>
-      <input id="gem-key" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="gemKeyPlaceholder">
-    </label>
-    <label class="field"><span data-i18n="gemModel"></span><select id="gem-model"></select></label>
-    <p id="gem-msg" class="msg" role="status" hidden></p>
-    <p class="muted small" data-i18n="gemPrivacy"></p>
+    <div class="start-tabs set-tabs" role="tablist" data-i18n-aria="settings">
+      <button id="set-tab-general" class="set-tab" type="button" role="tab" aria-controls="set-panel-general" data-tab="general" data-i18n="setTabGeneral"></button>
+      <button id="set-tab-gemini" class="set-tab" type="button" role="tab" aria-controls="set-panel-gemini" data-tab="gemini" data-i18n="setTabGemini"></button>
+      <button id="set-tab-usage" class="set-tab" type="button" role="tab" aria-controls="set-panel-usage" data-tab="usage" data-i18n="setTabUsage"></button>
+    </div>
+    <div id="set-panel-general" class="set-panel" role="tabpanel" aria-labelledby="set-tab-general">
+      <h3 data-i18n="themeTitle"></h3>
+      <label class="field"><span data-i18n="themeChoose"></span>
+        <select id="theme-select">
+          <option value="system" data-i18n="themeSystem"></option>
+          <option value="light" data-i18n="themeLight"></option>
+          <option value="dark" data-i18n="themeDark"></option>
+        </select>
+      </label>
+      <section id="set-model" hidden>
+        <h3 data-i18n="asrModelTitle"></h3>
+        <p id="set-model-text" class="muted"></p>
+        <button id="asr-delete-model" class="btn ghost small" type="button" data-i18n="asrDeleteModel" hidden></button>
+      </section>
+    </div>
+    <div id="set-panel-gemini" class="set-panel" role="tabpanel" aria-labelledby="set-tab-gemini" hidden>
+      <p class="muted" data-i18n="gemText"></p>
+      <label class="field"><span data-i18n="gemKey"></span>
+        <input id="gem-key" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="gemKeyPlaceholder">
+      </label>
+      <label class="field"><span data-i18n="gemModel"></span><select id="gem-model"></select></label>
+      <p id="gem-msg" class="msg" role="status" hidden></p>
+      <p class="muted small" data-i18n="gemPrivacy"></p>
+    </div>
+    <div id="set-panel-usage" class="set-panel" role="tabpanel" aria-labelledby="set-tab-usage" hidden>
+      <table class="use-table">
+        <thead><tr><th><span class="sr-only" data-i18n="useWhat"></span></th><th data-i18n="useToday"></th><th data-i18n="useMonth"></th></tr></thead>
+        <tbody id="use-rows"></tbody>
+      </table>
+      <p id="use-note" class="muted small"></p>
+      <fieldset class="use-limits">
+        <legend data-i18n="useLimitsTitle"></legend>
+        <label class="field inline-field"><input id="use-limit-req" type="number" min="1" step="1" inputmode="numeric"> <span data-i18n="useLimitReqLabel"></span></label>
+        <label class="field inline-field"><input id="use-limit-min" type="number" min="1" step="1" inputmode="numeric"> <span data-i18n="useLimitMinLabel"></span></label>
+        <p class="muted small" data-i18n="useLimitHint"></p>
+      </fieldset>
+    </div>
     <div class="dlg-actions">
       <button id="gem-clear" class="btn ghost" type="button" data-i18n="gemClear" hidden></button>
       <span class="spacer"></span>

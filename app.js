@@ -12,11 +12,17 @@ import * as store from './store.js';
 import * as hist from './history.js';
 import * as asr from './asr.js';
 import * as gemini from './gemini.js';
+import * as usage from './usage.js';
+import { setupRecorder, recBusy, liveYield } from './rec.js';
+import { shareFile } from './share.js';
+import { nextReset } from './tts.js';
 import { LiveSession, tidyHeard, isQuota } from './gemini-live.js';
 import { planPieces, wavBytes, toBase64, transcribePiece, parseWords, cutAt, joinPieces, wordsToLines, tidySpeakers, BATCH_MODEL, OVERLAP_S } from './gembatch.js';
 import { lineOf, sameLine, findLine, suggestionsOf, pruned, withSuggestion, withoutSuggestion, clipBounds } from './gemqueue.js';
 import { SAMPLE_RATE, windows, isSilent, hasSpeech, placePieces, mergeSentences, newTranscriptId } from './speech.js';
 import { DOWNLOAD_MB, ENGINE } from './asr-model.js';
+import { setupArticles, renderArticles, readingBusy, leaveArticle, flushArticlePreview, stopListPlay,
+  newArticleFromFile } from './article-view.js';
 
 // The page and its scripts must be one version. The offline worker takes each file from the network and falls back
 // to its cache per file, so a load during a network hiccup can pair an old cached index.html with new scripts
@@ -118,9 +124,14 @@ function closeOnBackdrop(d) {
   for (const b of d.querySelectorAll('[data-close]')) b.addEventListener('click', () => d.close());
 }
 
-/** Shows a choice dialog; resolves with the chosen value, or null when dismissed. */
-function choose(title, text, buttons, extra = null) {
+/**
+ * Shows a choice dialog; resolves with the chosen value, or null when dismissed. A question already open is answered
+ * first (review of ad7cb53, 1 Dec 2026: a queued Gemini run's limit question took over an open delete question, which
+ * then resolved as cancelled and the user's click answered the wrong one).
+ */
+async function choose(title, text, buttons, extra = null) {
   const d = $('#dlg-confirm');
+  while (d.open) await new Promise((r) => d.addEventListener('close', r, { once: true }));
   $('#confirm-title').textContent = title;
   $('#confirm-text').textContent = text;
   $('#confirm-extra').replaceChildren(...(extra ? [extra] : []));
@@ -137,6 +148,26 @@ function choose(title, text, buttons, extra = null) {
     d.addEventListener('close', () => resolve(value), { once: true });
     d.showModal();
   });
+}
+
+/**
+ * Before a Gemini job: when [add] ({requests, audioSec}) takes today's use past a daily limit the user set in
+ * Podešavanja, asks whether to go on (1 Dec 2026, the user's choice: a limit only warns). Going on silences the
+ * warning until Google's next day. True to go on.
+ */
+async function gemLimitOk(add) {
+  const over = usage.overLimit(add);
+  if (!over) return true;
+  const l = over.limits;
+  const limit = [l.requests != null ? t('useLimitReq', l.requests) : '', l.minutes != null ? t('useLimitMin', l.minutes) : '']
+    .filter(Boolean).join(t('useAnd'));
+  const go = await choose(t('useOverTitle'), t('useOverText', over.used.requests, usage.audioText(over.used.audioSec), limit,
+    over.add.requests, usage.audioText(over.add.audioSec)), [
+    { label: t('cancel'), value: false, cls: 'ghost' },
+    { label: t('useGoOn'), value: true, cls: 'primary' },
+  ]);
+  if (go === true) usage.warned();
+  return go === true;
 }
 
 const confirmBox = (title, text, okLabel) => choose(title, text, [
@@ -159,14 +190,55 @@ const downloadText = (text, name, type = 'text/plain') => downloadBlob(new Blob(
 
 // ------------------------------------------------------------------ start screen
 
+/**
+ * The start screen's tab (1 Dec 2026, the user's wish: "Transkribuj snimak" and "Čitanje članka naglas" as tabs, not
+ * mixed on one page): 'asr' or 'art', remembered in the preferences.
+ */
+function showTab(name, focus = false) {
+  const tab = name === 'art' ? 'art' : 'asr';
+  for (const b of document.querySelectorAll('.start-tab')) {
+    const on = b.dataset.tab === tab;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+    $(`#panel-${b.dataset.tab}`).hidden = !on;
+    if (on && focus) b.focus();
+  }
+  if (prefs.startTab !== tab) { prefs.startTab = tab; savePrefs(); }
+  const hash = tab === 'art' ? '#clanci' : '#transkripti';
+  if (location.hash !== hash) history.replaceState(history.state, '', hash);
+}
+
+function wireTabs() {
+  const tabs = [...document.querySelectorAll('.start-tab')];
+  for (const b of tabs) {
+    b.addEventListener('click', () => showTab(b.dataset.tab));
+    b.addEventListener('keydown', (e) => {
+      const k = tabs.indexOf(b);
+      const to = e.key === 'ArrowRight' ? tabs[(k + 1) % tabs.length] : e.key === 'ArrowLeft' ? tabs[(k - 1 + tabs.length) % tabs.length]
+        : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : null;
+      if (!to) return;
+      e.preventDefault();
+      showTab(to.dataset.tab, true);
+    });
+  }
+  // the tab is in the address too (#clanci, #transkripti), so a link or a bookmark opens it; the preference otherwise
+  const fromHash = () => ({ '#clanci': 'art', '#transkripti': 'asr' })[location.hash];
+  window.addEventListener('hashchange', () => { if (fromHash()) showTab(fromHash()); });
+  showTab(fromHash() ?? prefs.startTab);
+  $('#privacy-more').addEventListener('click', () => $('#dlg-privacy').showModal());
+}
+
 async function showStart() {
+  if (!(await leaveArticle())) return;
   await flushSave();
   await autoVersion();
   stopAudio();
   S.doc = null;
   $('#editor').hidden = true;
+  $('#article').hidden = true;
   $('#start').hidden = false;
   await renderSaved();
+  renderArticles();
 }
 
 async function renderSaved() {
@@ -180,7 +252,18 @@ async function renderSaved() {
   for (const d of docs) {
     const li = el('li', 'saved-item');
     const info = el('div', 'saved-info');
-    info.append(el('strong', '', d.title || d.id));
+    const running = ASR.current === d.id;
+    const queued = ASR.queue.includes(d.id);
+    // 1 Dec 2026: as in the articles' list, a finished transcript opens from its title (no yellow "Otvori" per row);
+    // an unfinished one keeps its button, which says what it does (Nastavi, Prikaži, Izbaci iz reda)
+    const finished = !d.asr && !running && !queued;
+    if (finished) {
+      const title = el('button', 'row-open', d.title || d.id);
+      title.type = 'button';
+      title.title = t('artOpenTitle', d.title || d.id);
+      title.addEventListener('click', () => openDoc(d.id));
+      info.append(title);
+    } else info.append(el('strong', '', d.title || d.id));
     const meta = el('span', 'muted');
     const parts = [];
     if (d.createdAt) parts.push(new Date(d.createdAt).toLocaleString('sr-Latn'));
@@ -189,10 +272,8 @@ async function renderSaved() {
     meta.textContent = parts.join(' · ');
     info.append(meta);
     info.append(d.asr ? langPick(d) : langBadge(d.transcript?.language || d.asr?.lang));
-    if (d.currentFp && d.currentFp !== d.loadedFp && !d.asr) info.append(el('span', 'badge', t('edited')));
+    if (d.currentFp && d.currentFp !== d.loadedFp && !d.asr) info.append(el('span', 'badge plain', t('edited')));
     li.dataset.id = d.id;
-    const running = ASR.current === d.id;
-    const queued = ASR.queue.includes(d.id);
     if (running) info.append(el('span', 'badge asr-live', t('asrRunningPct', asrPercent(d))));
     else if (queued) info.append(el('span', 'badge', t('asrQueuedBadge', ASR.queue.indexOf(d.id) + 1)));
     else if (d.asr) info.append(el('span', 'badge unsure', t('asrUnfinished', asrPercent(d))));
@@ -221,7 +302,7 @@ async function renderSaved() {
     ren.type = 'button';
     ren.setAttribute('aria-label', t('renameOf', d.title || d.id));
     ren.addEventListener('click', () => renameDoc(d.id));
-    const actions = [open];
+    const actions = finished ? [] : [open];
     if (!d.asr) {
       // The same export as in the editor, without opening it; an unfinished transcription has nothing to send yet.
       const exp = el('button', 'btn small', t('saveForPhone'));
@@ -233,6 +314,11 @@ async function renderSaved() {
         if (msg) showMsg($('#start-msg'), msg);
       });
       actions.push(exp);
+      const share = el('button', 'btn ghost small', t('share'));
+      share.type = 'button';
+      share.setAttribute('aria-label', t('shareOf', d.title || d.id));
+      share.addEventListener('click', () => shareDoc(d));
+      actions.push(share);
     }
     li.append(info, ...actions, ren, del);
     list.append(li);
@@ -622,6 +708,7 @@ async function transcribeFiles(files) {
   }
   // The first run started from the start screen shows its progress; anything added later just waits its turn.
   enqueue(ids, { show: !busy && !$('#start').hidden });
+  return ids; // rec.js keeps a microphone recording until it is stored as a transcript
 }
 
 /**
@@ -673,7 +760,11 @@ async function askAsrLang(files) {
 }
 
 /** Stores [file] as a new, not yet transcribed transcript in language [lang]; returns its id. */
-async function addRecording(file, lang, engine = 'whisper') {
+/**
+ * [start] ({done, pieces}): what Whisper heard while the recording was made (rec.js); the transcription goes on
+ * from there like a resume.
+ */
+async function addRecording(file, lang, engine = 'whisper', start = null) {
   const now = new Date();
   // The id is the second plus 4 random digits: two recordings of one batch could draw the same and the second
   // replaced the first without a word.
@@ -691,11 +782,44 @@ async function addRecording(file, lang, engine = 'whisper') {
     hasAudio: true, savedAt: Date.now(),
     // samples transcribed so far, the model's pieces and the language: what a resume continues from
     // ([gem]: the answers of Gemini's pieces so far, when Gemini hears it)
-    asr: engine === 'gemini' ? { done: 0, pieces: [], lang, engine, gem: [] } : { done: 0, pieces: [], lang },
+    asr: engine === 'gemini' ? { done: 0, pieces: [], lang, engine, gem: [] } : { done: start?.done ?? 0, pieces: start?.pieces ?? [], lang },
   };
   const blob = file.type ? file : new Blob([file], { type: 'audio/mp4' });
   await store.putDocWithAudio(doc, blob);
   return id;
+}
+
+/**
+ * A microphone recording Whisper heard (partly) while it was made (rec.js): stored with what was heard, in the
+ * language chosen before recording (no question), and queued to finish the rest. The ids, as transcribeFiles.
+ */
+async function transcribeRecording(file, live) {
+  let id;
+  try { id = await addRecording(file, live.lang === 'en' ? 'en' : 'sr', 'whisper', live); } catch (e) {
+    console.error(e);
+    showMsg($('#start-msg'), t('errStorage', e.message || String(e)), true);
+    return [];
+  }
+  store.persist();
+  const busy = ASR.current != null || ASR.queue.length > 0;
+  showMsg($('#start-msg'), busy ? t('asrQueued', 1) : '');
+  enqueue([id], { show: !busy && !$('#start').hidden });
+  return [id];
+}
+
+/** Why Whisper cannot hear a recording while it is made (an i18n key), or null when it can. */
+async function liveWhy() {
+  if (!ASR.ok) return 'recLiveNo';
+  if (ASR.current != null || ASR.queue.length) return 'recLiveBusy';
+  if (!(await asr.modelState()).downloaded) return 'recLiveNoModel';
+  return null;
+}
+
+/** The queue's Whisper, loaded (shared with rec.js: one model on the graphics card). */
+async function liveTranscriber() {
+  if (!ASR.transcriber) ASR.transcriber = new asr.Transcriber();
+  await ASR.transcriber.load(() => {});
+  return ASR.transcriber;
 }
 
 /** Adds transcripts to the queue (an unfinished one resumes where it stopped) and starts the next if idle. */
@@ -850,6 +974,8 @@ async function runAsr(id) {
   };
   try {
     if (byGemini) { outcome = await runGemini(doc, applyRelang); return; }
+    // a recording being heard by Whisper as it is made gives the graphics card up first (rec.js)
+    await liveYield();
     const downloading = !(await asr.modelState()).downloaded;
     setAsrPhase(t('asrLoadingModel'), null);
     if (!ASR.transcriber) ASR.transcriber = new asr.Transcriber();
@@ -978,8 +1104,7 @@ async function runAsr(id) {
     updateAsrStatus();
     await updateModelLine();
     if (outcome === 'done' || outcome === 'empty') {
-      if (watching) {
-        await openDoc(id);
+      if (watching && (await openDoc(id))) {
         const done = outcome === 'done' ? t('asrDone', S.segs.length) : t('asrEmpty');
         const hint = speakersHint(doc);
         // the hint stays with the "done" line rather than being replaced by it (it is the one to act on)
@@ -1023,6 +1148,7 @@ async function gemPiece(key, pcm, fromMs, toMs, lang) {
     GB.nextAt = Date.now() + GEM_PIECE_GAP_MS;
     const slice = pcm.subarray(Math.floor(fromMs * perMs), Math.ceil(toMs * perMs));
     try {
+      usage.record('file', { audioSec: slice.length / SAMPLE_RATE });
       return parseWords(await transcribePiece(key, toBase64(wavBytes(slice)), { lang }), fromMs);
     } catch (e) {
       // what the browser and gembatch.js say in English, in the page's words
@@ -1061,6 +1187,22 @@ async function runGemini(doc, applyRelang) {
     st.gem ??= [];
     const lang = st.lang || 'sr';
     const plan = planPieces(pcm).map((p) => ({ from: toMs(p.from), to: toMs(p.to) }));
+    // Against the daily limit (usage.js; only a warning), on every pass: after a language change every piece goes
+    // again. A piece not heard is one request (sometimes a second for its rest, not known before); a piece cut short
+    // before a stop still needs the request for its rest.
+    let reqs = 0;
+    let sec = 0;
+    for (const p of plan) {
+      const heard = st.gem.find((x) => x.planned === p.from);
+      if (!heard) { reqs++; sec += (p.to - p.from) / 1000; }
+      else if (heard.restFrom != null) { reqs++; sec += (p.to - Math.max(p.from, heard.restFrom - OVERLAP_S * 1000)) / 1000; }
+    }
+    if (reqs && !(await gemLimitOk({ requests: reqs, audioSec: sec }))) {
+      // a stop, not a failure: this and the queued recordings stay resumable ("Nastavi transkripciju")
+      ASR.queue = [];
+      ASR.stop = true;
+      return 'stopped';
+    }
     for (let k = 0; k < plan.length; k++) {
       if (ASR.stop) break;
       if (ASR.relang) { again = true; break; }
@@ -1144,14 +1286,17 @@ function stopAsr() {
 
 async function openDoc(id) {
   const doc = await store.getDoc(id);
-  if (!doc) return;
+  if (!doc) return false;
+  stopListPlay(); // an article played from its list would talk over the recording
   if (doc.asr) { // not transcribed to the end yet
     if (ASR.current === id) $('#dlg-asr').showModal();
     else if (ASR.queue.includes(id)) notify(t('asrInQueue', doc.title));
     else enqueue([id], { show: true });
-    return;
+    return false;
   }
+  if (!(await leaveArticle())) return false;
   S.doc = doc;
+  markLang();
   S.hasEdited = doc.transcript.editedSegments != null;
   S.pendingEdit = false;
   S.segs = effective(doc.transcript).map(lineCopy);
@@ -1159,6 +1304,7 @@ async function openDoc(id) {
   S.current = -1;
   S.focused = -1;
   $('#start').hidden = true;
+  $('#article').hidden = true;
   $('#editor').hidden = false;
   $('#title').textContent = doc.title;
   // Typing left unsaved when the page was closed or reloaded becomes a version now, if leaving could not record it.
@@ -1188,6 +1334,7 @@ async function openDoc(id) {
   renderLines();
   updateTime();
   window.scrollTo(0, 0);
+  return true;
 }
 
 /**
@@ -1240,7 +1387,11 @@ function stopAudio() {
 // ---------------- lines
 
 function tagsOf() {
-  const tags = S.doc?.transcript?.tags;
+  return tagsIn(S.doc?.transcript);
+}
+
+function tagsIn(tr) {
+  const tags = tr?.tags;
   return Array.isArray(tags) ? tags.filter((g) => g && typeof g.start === 'number' && typeof g.end === 'number') : [];
 }
 
@@ -1898,6 +2049,19 @@ async function restoreVersion(n) {
 
 // ---------------- toolbar actions
 
+/**
+ * The page is Serbian (lang="sr"); an English transcript's lines and its AI request are marked English, so a screen
+ * reader reads them with an English voice (WCAG 3.1.2, wcag-check 1 Dec 2026). A Serbian transcript's request stays
+ * Serbian: its English instructions are a few lines above many Serbian ones, and a text box takes one language.
+ */
+function markLang() {
+  const en = docLang() === 'en';
+  for (const n of [$('#lines'), $('#ai-request-text')]) {
+    if (en) n.lang = 'en';
+    else n.removeAttribute('lang');
+  }
+}
+
 /** The transcript as a bundle (docs/bundle-format.md), with its recording, for the phone or another browser. */
 async function savePhoneBundle() {
   commitEdit();  // the bundle's transcript.json carries the history, with this session's typing in it
@@ -1912,7 +2076,7 @@ async function savePhoneBundle() {
  * Downloads [doc] as a bundle (docs/bundle-format.md), asking first whether to include the recording when there is
  * one. Returns the message to show, or null when cancelled. Used by the editor and by the saved list.
  */
-async function exportDoc(doc, editedSegments) {
+async function exportDoc(doc, editedSegments, deliver = downloadBlob) {
   const tr = doc.transcript;
   let blob = doc.hasAudio ? await store.getAudio(doc.id) : null;
   if (blob) {
@@ -1929,6 +2093,8 @@ async function exportDoc(doc, editedSegments) {
   }
   const audio = blob ? { name: audioEntry(blob.type, tr.sourceFile), data: new Uint8Array(await blob.arrayBuffer()) } : null;
   const { bytes, fileName, droppedVersions } = buildBundle({ transcript: tr, editedSegments, baseFingerprint: doc.baseFp, baseSegments: doc.baseSegs ?? null, audio });
+  // "Izvezi" downloads; "Podeli" hands the package on (shareDoc)
+  if (deliver !== downloadBlob) { await deliver(new Blob([bytes], { type: 'application/zip' }), fileName); return null; }
   downloadBlob(new Blob([bytes], { type: 'application/zip' }), fileName);
   const done = t(audio ? 'savedBundle' : 'savedBundleNoAudio', fileName);
   return droppedVersions ? `${done} ${t('bundleDroppedVersions', droppedVersions)}` : done;
@@ -1997,15 +2163,21 @@ function exportAs(kind) {
   $('#ex-go').focus();
 }
 
-function writeExport(kind, cols) {
-  const segs = displayedSegs();
-  const base = baseName(S.doc.title);
-  const tr = S.doc.transcript;
-  const nameOf = (s) => (cols.speaker && s.speaker ? speakerLabel(s.speaker) : '');
+/**
+ * A transcript as a file in one of the "Sačuvaj kao…" formats: {blob, name}. [segs] are the lines as shown (the editor
+ * passes its own); without them, the stored lines in the transcript's script setting (the saved list's "Podeli").
+ */
+function exportFile(doc, kind, cols, segs = null) {
+  const tr = doc.transcript;
+  const lang = tr.language || 'sr';
+  segs ??= (tr.editedSegments ?? tr.segments ?? []).map((s) => ({ ...s, text: display(s.text, lang) }));
+  const base = baseName(doc.title);
+  const nameOf = (s) => (cols.speaker && s.speaker ? spk.labelOf(tr, s.speaker, (n) => t('speakerN', n)) : '');
+  const text = (body, ext, type = 'text/plain') => ({ blob: new Blob([body], { type: `${type};charset=utf-8` }), name: `${base}.${ext}` });
   if (kind === 'docx') {
     // No times, no tag marks, the script as shown. With a column besides the text, the text is a table of the chosen
     // columns: one row per line with the time, else one row per run of a speaker's lines.
-    const subtitle = callLine(tr) || [tr.createdAt ? new Date(tr.createdAt).toLocaleString('sr-Latn') : '', S.doc.durationMs ? clock(S.doc.durationMs) : ''].filter(Boolean).join(' · ');
+    const subtitle = callLine(tr) || [tr.createdAt ? new Date(tr.createdAt).toLocaleString('sr-Latn') : '', doc.durationMs ? clock(doc.durationMs) : ''].filter(Boolean).join(' · ');
     let table = null;
     if (cols.time || cols.speaker) {
       const head = [...(cols.time ? [t('colTime')] : []), ...(cols.speaker ? [t('colSpeaker')] : []), t('colText')];
@@ -2015,12 +2187,67 @@ function writeExport(kind, cols) {
         : spk.runs(segs).flatMap((r) => (r.speaker ? [[nameOf(r.lines[0]), r.lines.map((s) => s.text).join(' ')]] : r.lines.map((s) => ['', s.text])));
       table = { head, widths, rows };
     }
-    const bytes = toDocx({ title: S.doc.title, subtitle, paragraphs: segs.map((s) => s.text), table, lang: docxLang(docLang(), prefs.latin) });
-    downloadBlob(new Blob([bytes], { type: DOCX_TYPE }), `${base}.docx`);
-  } else if (kind === 'txt') {
-    downloadText(toTxt(segs, { header: [S.doc.title, callLine(tr)].filter(Boolean).join(' · '), tags: tagsOf(), nameOf, times: cols.time }), `${base}.txt`);
-  } else if (kind === 'srt') downloadText(toSrt(segs, { nameOf }), `${base}.srt`, 'application/x-subrip');
-  else if (kind === 'vtt') downloadText(toVtt(segs, { nameOf }), `${base}.vtt`, 'text/vtt');
+    const bytes = toDocx({ title: doc.title, subtitle, paragraphs: segs.map((s) => s.text), table, lang: docxLang(lang, prefs.latin) });
+    return { blob: new Blob([bytes], { type: DOCX_TYPE }), name: `${base}.docx` };
+  }
+  if (kind === 'txt') return text(toTxt(segs, { header: [doc.title, callLine(tr)].filter(Boolean).join(' · '), tags: tagsIn(tr), nameOf, times: cols.time }), 'txt');
+  if (kind === 'srt') return text(toSrt(segs, { nameOf }), 'srt', 'application/x-subrip');
+  return text(toVtt(segs, { nameOf }), 'vtt', 'text/vtt');
+}
+
+function writeExport(kind, cols) {
+  const { blob, name } = exportFile(S.doc, kind, cols, displayedSegs());
+  downloadBlob(blob, name);
+}
+
+// ------------------------------------------------------------------ "Podeli" (share.js)
+
+/**
+ * Hands [file] on: the system's share window where the browser has one; else (Chrome on Linux), or when the browser
+ * wants a fresh click, a choice of "Podeli…", "Kopiraj tekst" ([text], when there is one) and "Sačuvaj fajl".
+ */
+async function offerFile(file, { title = file.name, text = '' } = {}) {
+  const msg = $('#start-msg');
+  try {
+    const first = await shareFile(file, { title });
+    if (first === 'shared' || first === 'cancelled') return;
+    const can = first === 'expired';
+    const pick = await choose(t('shareTitle', title), t(can ? 'shareReady' : 'shareNoSystem', file.name), [
+      { label: t('cancel'), value: null, cls: 'ghost' },
+      ...(text ? [{ label: t('shareCopy'), value: 'copy' }] : []),
+      { label: t('shareSave'), value: 'save', cls: can ? '' : 'primary' },
+      ...(can ? [{ label: t('shareSystem'), value: 'share', cls: 'primary' }] : []),
+    ]);
+    if (pick === 'share') await shareFile(file, { title });
+    else if (pick === 'save') { downloadBlob(file, file.name); showMsg(msg, t('shareSaved', file.name)); }
+    else if (pick === 'copy') {
+      await navigator.clipboard.writeText(text);
+      showMsg(msg, t('shareCopied'));
+    }
+  } catch (e) {
+    console.error(e);
+    showMsg(msg, t('shareFailed', e?.message || String(e)), true);
+  }
+}
+
+/** "Podeli" on a saved transcript: which file, then offerFile. */
+async function shareDoc(d) {
+  const kind = await choose(t('shareTitle', d.title || d.id), t('shareWhat'), [
+    { label: t('cancel'), value: null, cls: 'ghost' },
+    { label: t('shareTxt'), value: 'txt', cls: 'primary' },
+    { label: t('shareDocx'), value: 'docx' },
+    { label: t('sharePack'), value: 'zip' },
+  ]);
+  if (!kind) return;
+  // the plain text goes along for "Kopiraj tekst", whatever the file is
+  const plain = await new Response(exportFile(d, 'txt', { time: false, speaker: true }).blob).text();
+  if (kind === 'zip') {
+    await exportDoc(d, d.transcript.editedSegments ?? null, (blob, name) => offerFile(new File([blob], name, { type: blob.type }), { title: d.title, text: plain }));
+    return;
+  }
+  const cols = prefs.exportCols?.[kind] ?? { time: false, speaker: true };
+  const { blob, name } = exportFile(d, kind, { time: !!cols.time, speaker: cols.speaker !== false });
+  await offerFile(new File([blob], name, { type: blob.type }), { title: d.title, text: plain });
 }
 
 async function revert() {
@@ -2042,6 +2269,7 @@ function aiRequest() {
   const base = baseName(S.doc.title);
   const text = ai.request(shown, ai.mostlyLatin(shown.map((s) => s.text)), base, { lang: docLang() });
   $('#ai-request-text').value = text;
+  markLang();
   $('#ai-request-note').textContent = t('aiRequestText', ai.answerFileName(base));
   showMsg($('#ai-request-msg'), '');
   updateGeminiButton();
@@ -2080,6 +2308,8 @@ async function aiGemini() {
   if (!g) { openSettings(); return; }
   const shown = displayedSegs();
   if (shown.length === 0) { flash(t('aiNothing'), true); return; }
+  // one request, or more when a long answer needs rounds (gemini.correct): the question says "oko" (about)
+  if (!(await gemLimitOk({ requests: 1 }))) return;
   const sent = ai.lines(shown);
   const n = sent.length;
   const prompt = ai.request(shown, ai.mostlyLatin(shown.map((s) => s.text)), baseName(S.doc.title), { direct: true, lang: docLang() });
@@ -2109,6 +2339,7 @@ async function aiGemini() {
     }, {
       signal: gemAbort.signal,
       onRound: (r) => { round = r; tick(); },
+      onSend: () => usage.record('text'),
       onWait: (ms, why) => { waitUntil = Date.now() + ms; waitWhy = why; tick(); },
       idOf: (from) => ai.id(from - 1, n),
     });
@@ -2142,8 +2373,69 @@ function fillModels(models, selected) {
   sel.value = list.some((m) => m.id === selected) ? selected : list[0].id;
 }
 
+/** The Gemini usage table and limits in Podešavanja (usage.js). */
+function renderUsage() {
+  renderUsageTable();
+  renderLimits();
+}
+
+function renderLimits() {
+  const l = usage.loadLimits();
+  $('#use-limit-req').value = l.requests ?? '';
+  $('#use-limit-min').value = l.minutes ?? '';
+}
+
+function renderUsageTable() {
+  const day = usage.today();
+  const month = usage.thisMonth();
+  const cell = (u) => t('useCell', u.requests, usage.audioText(u.audioSec));
+  const row = (label, a, b, cls = '') => {
+    const tr = el('tr', cls);
+    tr.append(el('td', '', label), el('td', '', cell(a)), el('td', '', cell(b)));
+    return tr;
+  };
+  $('#use-rows').replaceChildren(...usage.KINDS.map((k) => row(t(`useKind_${k}`), day.byKind[k], month.byKind[k])),
+    row(t('useAll'), day, month, 'use-all'));
+  const reset = nextReset(new Date()).toLocaleTimeString('sr-Latn', { hour: '2-digit', minute: '2-digit' });
+  $('#use-note').textContent = t('useNote', reset);
+}
+
+/**
+ * Podešavanja's tab (1 Dec 2026, in tabs instead of one long dialog): 'general', 'gemini' or 'usage'. The last one
+ * chosen opens again, except without a key: every caller that opens Podešavanja then wants the key typed.
+ */
+const SET = { tab: 'general' };
+function showSetTab(name, focus = false) {
+  SET.tab = ['general', 'gemini', 'usage'].includes(name) ? name : 'general';
+  $('#dlg-settings').dataset.tab = SET.tab;
+  for (const b of document.querySelectorAll('.set-tab')) {
+    const on = b.dataset.tab === SET.tab;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+    $(`#set-panel-${b.dataset.tab}`).hidden = !on;
+    if (on && focus) b.focus();
+  }
+}
+
+function wireSetTabs() {
+  const tabs = [...document.querySelectorAll('.set-tab')];
+  for (const b of tabs) {
+    b.addEventListener('click', () => showSetTab(b.dataset.tab));
+    b.addEventListener('keydown', (e) => {
+      const k = tabs.indexOf(b);
+      const to = e.key === 'ArrowRight' ? tabs[(k + 1) % tabs.length] : e.key === 'ArrowLeft' ? tabs[(k - 1 + tabs.length) % tabs.length]
+        : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : null;
+      if (!to) return;
+      e.preventDefault();
+      showSetTab(to.dataset.tab, true);
+    });
+  }
+}
+
 function openSettings() {
+  renderUsage();
   const g = gemini.loadSettings();
+  showSetTab(g ? SET.tab : 'gemini');
   const key = $('#gem-key');
   key.value = '';
   key.placeholder = g ? t('gemKeySaved', gemini.maskKey(g.key)) : t('gemKeyPlaceholder');
@@ -2543,6 +2835,7 @@ async function hearQueued(x, key) {
     GQ.session?.close();
     GQ.session = new LiveSession(key, { lang: x.lang });
   }
+  usage.record('line', { audioSec: pcm.length / SAMPLE_RATE });
   let heard = tidyHeard(await GQ.session.hear(pcm));
   const now = await docNow(x.docId);
   if (!now || findLine(now.segs, x) < 0) return 'gone';
@@ -2653,6 +2946,10 @@ async function gemLine(line) {
     prefs.gemAudioOk = true;
     savePrefs();
   }
+  // the lines still waiting in the queue are not counted yet (usage.js counts a line when it is sent): add them
+  const waiting = GQ.items.slice(GQ.busy ? 1 : 0);
+  if (!(await gemLimitOk({ requests: 1 + waiting.length,
+    audioSec: (seg.end - seg.start + waiting.reduce((n, x) => n + (x.end - x.start), 0)) / 1000 }))) return;
   if (S.segs[i] !== seg || gemState(i) !== st) return; // changed while the question was open
   GQ.failed.delete(gqKey(S.doc.id, seg));
   GQ.items.push({ docId: S.doc.id, ...lineOf(seg), lang: docLang() });
@@ -2746,7 +3043,7 @@ function reviewSuggestion(i) {
 
 function wire() {
   applyI18n();
-  for (const d of document.querySelectorAll('dialog:not(#dlg-asr)')) closeOnBackdrop(d);
+  for (const d of document.querySelectorAll('dialog:not(#dlg-asr):not(#dlg-rec)')) closeOnBackdrop(d); // a stray click never ends a recording
   $('#dlg-asr').addEventListener('cancel', (e) => e.preventDefault());
   $('#asr-stop').addEventListener('click', stopAsr);
   $('#merge-open').addEventListener('click', openMerge);
@@ -2765,7 +3062,7 @@ function wire() {
   $('#asr-bg').addEventListener('click', () => $('#dlg-asr').close());
   $('#asr-pill').addEventListener('click', () => { if (ASR.current != null) $('#dlg-asr').showModal(); else showStart(); });
   // Closing the tab ends a run; what is done is kept, but warn first.
-  window.addEventListener('beforeunload', (e) => { if (ASR.current != null || ASR.queue.length || GQ.items.length) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', (e) => { if (ASR.current != null || ASR.queue.length || GQ.items.length || readingBusy() || recBusy()) { e.preventDefault(); e.returnValue = ''; } });
   $('#asr-delete-model').addEventListener('click', deleteModel);
   $('#asr-lang').addEventListener('change', (e) => { prefs.asrLang = e.target.value; savePrefs(); });
   for (const r of document.querySelectorAll('input[name="asr-engine"]')) {
@@ -2796,6 +3093,9 @@ function wire() {
     if ($('#start').hidden) return;
     // Several recordings go into the queue together; otherwise the one file is opened as before.
     const files = [...(e.dataTransfer?.files ?? [])];
+    // a text file is an article (its tab), anything else belongs to the transcripts (1 Dec 2026, start tabs)
+    if (files.length === 1 && /\.(md|markdown|txt)$/i.test(files[0].name)) { showTab('art'); newArticleFromFile(files[0]); return; }
+    if (files.length) showTab('asr');
     const audio = files.filter(isAudio);
     if (audio.length > 1) transcribeFiles(audio);
     else if (files[0]) importFile(audio[0] ?? files[0]);
@@ -2830,6 +3130,7 @@ function wire() {
   $('#dlg-history').addEventListener('close', stopClip);
   $('#settings').addEventListener('click', openSettings);
   setupTheme();
+  wireSetTabs();
   $('#gem-save').addEventListener('click', saveGemini);
   $('#gem-clear').addEventListener('click', clearGemini);
   $('#gem-key').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveGemini(); } });
@@ -2858,12 +3159,17 @@ function wire() {
   a.addEventListener('play', () => { updatePlayButton(); if (!raf) raf = requestAnimationFrame(tick); });
   a.addEventListener('pause', () => { endClip(); updatePlayButton(); updateTime(); });
   a.addEventListener('ended', updatePlayButton);
+  // A recording made in the browser (rec.js: Chrome's MediaRecorder WebM) has no length in its file: the player's
+  // duration is Infinity. The transcript's own length (decoded when it was transcribed) stands in for it in the time
+  // and the seek bar (updateTime, the seek handler). Making the player read to the end to learn it left the player at
+  // the end, "00:07 / 00:07" (1 Dec 2026), so it is not done.
   a.addEventListener('loadedmetadata', updateTime);
   a.addEventListener('seeked', updateTime);
   const seek = $('#seek');
   seek.addEventListener('input', () => {
     seeking = true;
-    if (hasAudio() && Number.isFinite(a.duration)) a.currentTime = (Number(seek.value) / 1000) * a.duration;
+    const dur = Number.isFinite(a.duration) ? a.duration : (S.doc?.durationMs || 0) / 1000;
+    if (hasAudio() && dur > 0) a.currentTime = (Number(seek.value) / 1000) * dur;
   });
   seek.addEventListener('change', () => { seeking = false; updateTime(); });
   const speed = $('#speed');
@@ -2875,14 +3181,30 @@ function wire() {
 
   document.addEventListener('keydown', onGlobalKey);
   window.addEventListener('resize', () => { for (const ta of document.querySelectorAll('.ltext')) autoGrow(ta); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave().then(autoVersion); });
-  window.addEventListener('pagehide', () => { flushSave().then(autoVersion); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushArticlePreview(); flushSave().then(autoVersion); } });
+  window.addEventListener('pagehide', () => { flushArticlePreview(); flushSave().then(autoVersion); });
 
   setupInstall();
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('service worker', e));
   }
+  setupArticles({ choose, confirmBox, downloadBlob, openSettings, showStart, gemLimitOk, offerFile });
+  for (const id of ['#use-limit-req', '#use-limit-min']) {
+    // saved as typed: Esc closes Podešavanja without a "change" (review of ad7cb53)
+    $(id).addEventListener('input', () => {
+      usage.saveLimits({ requests: $('#use-limit-req').value, minutes: $('#use-limit-min').value });
+    });
+    $(id).addEventListener('change', renderLimits); // an empty, zero or bad value shows as no limit
+  }
+  // a request sent while Podešavanja is open shows in its table
+  window.addEventListener(usage.USAGE_EVENT, () => { if ($('#dlg-settings').open) renderUsageTable(); });
+  wireTabs();
+  setupRecorder({
+    transcribeFiles, transcribeRecording, confirmBox, downloadBlob, liveWhy, transcriber: liveTranscriber,
+    resetTranscriber: () => { ASR.transcriber?.terminate(); ASR.transcriber = null; },
+    display: (text, lang) => display(text, lang), gentle: () => prefs.asrGentle !== false,
+  });
   renderSaved();
   setupAsr().catch((e) => console.warn('transcription', e));
 }

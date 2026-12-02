@@ -9,5 +9,9 @@ self.BRAND = {
     "icons/icon-192.png",
     "icons/icon-512.png",
     "icons/icon-maskable-512.png"
-  ]
+  ],
+  "lexicon": {
+    "AI": "ej-aj",
+    "MMF": "em-em-ef"
+  }
 };

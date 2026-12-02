@@ -149,8 +149,8 @@ export function replyText(body) {
 }
 
 /** One generateContent call with the conversation so far: [{role: 'user'|'model', text}]. */
-export async function generate(key, model, turns, { fetchFn = fetch, signal, onWait, wait = sleep } = {}) {
-  const send = () => call(fetchFn, key, `models/${encodeURIComponent(model)}:generateContent`, {
+export async function generate(key, model, turns, { fetchFn = fetch, signal, onWait, onSend, wait = sleep } = {}) {
+  const post = () => call(fetchFn, key, `models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     signal,
     body: JSON.stringify({
@@ -158,6 +158,8 @@ export async function generate(key, model, turns, { fetchFn = fetch, signal, onW
       generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS },
     }),
   });
+  // onSend: every request as it goes, retries too (usage.js counts them, as Google does)
+  const send = () => { onSend?.(); return post(); };
   let quotaWaited = false;
   let busyTries = 0;
   for (;;) {
@@ -196,13 +198,13 @@ function withoutDoubtfulList(text) {
  * tokens), asks for the rest, up to MAX_ROUNDS. `nextFrom(answerSoFar)` returns the 1-based id of the first line
  * still missing after the last one received, or null when the answer is complete. Returns all the answers joined.
  */
-export async function correct(key, model, prompt, nextFrom, { fetchFn = fetch, signal, onRound, onWait, wait, idOf } = {}) {
+export async function correct(key, model, prompt, nextFrom, { fetchFn = fetch, signal, onRound, onWait, onSend, wait, idOf } = {}) {
   const turns = [{ role: 'user', text: prompt }];
   let all = '';
   let done = ''; // the earlier parts, each without its "Doubtful" list
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     onRound?.(round);
-    const { text } = await generate(key, model, turns, { fetchFn, signal, onWait, wait });
+    const { text } = await generate(key, model, turns, { fetchFn, signal, onWait, onSend, wait });
     all = (done ? `${done}\n` : '') + text;
     const from = nextFrom(all);
     if (from == null) break;

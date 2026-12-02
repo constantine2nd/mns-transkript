@@ -49,10 +49,12 @@ const LAT = {
 };
 const DIGRAPH = { lj: 'љ', nj: 'њ', dž: 'џ' };
 /**
- * Word starts where one lj / nj / dž pair is two letters (prefix nad-/pod- before ž, Latin roots with "nj"),
- * with the index of that pair; only that pair is split ("nadživljavati" → "надживљавати").
+ * Word starts where one lj / nj / dž pair is two letters (prefix nad-/pod- before ž, Latin roots with "nj":
+ * "konjugacija", "izvanjezički"), with the index of that pair; only that pair is split ("nadživljavati" →
+ * "надживљавати"). Matched on the lowercased word, so "INJEKCIJA" and "Konjugacija" split too.
  */
-const SPLIT_DIGRAPH = [['nadž', 2], ['podž', 2], ['injun', 1], ['konjun', 2], ['injek', 1], ['vanjezi', 2], ['tanjug', 2]];
+const SPLIT_DIGRAPH = [['nadž', 2], ['podž', 2], ['injun', 1], ['konjun', 2], ['injek', 1], ['vanjezi', 2], ['tanjug', 2],
+  ['konjug', 2], ['izvanjez', 4]];
 
 /** A word that is not Serbian (letters Serbian Latin lacks) or not a word (link, e-mail, code): kept in Latin. */
 const FOREIGN = /[qwxyäöüßàâçèéêëîïôûù]|^(?:https?:|www\.)|@|\.(?:com|rs|org|net)\b/i;

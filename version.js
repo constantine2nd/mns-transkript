@@ -1,3 +1,3 @@
 // The editor's version, shown in the header and used to name the offline cache (sw.js). Change it with every
 // release: a new value makes browsers drop the old cached files.
-self.APP_VERSION = '2.8.0 · 2026-11-30';
+self.APP_VERSION = '2.16.0 · 2026-12-02';

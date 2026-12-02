@@ -88,6 +88,8 @@ h2 { font-size: 1.1rem; margin-bottom: 0.6rem; }
 .brand-text { display: flex; flex-direction: column; flex: 1 1 200px; min-width: 0; }
 .app-name { font-weight: 700; font-size: 1.15rem; letter-spacing: 0.01em; }
 .privacy { font-size: 0.85rem; color: var(--muted); }
+.link-btn { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+.link-btn:hover { color: var(--text); }
 
 .view { max-width: 1100px; margin: 0 auto; padding: 16px; }
 
@@ -152,6 +154,16 @@ fieldset.cols { border: 0; margin: 8px 0; padding: 0; }
 .asr-bar { width: 100%; height: 14px; accent-color: var(--brand-strong); }
 .asr-last { margin: 8px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--bg); font-size: 0.92rem; overflow-wrap: anywhere; }
 .saved { margin-top: 28px; }
+/* 1 Dec 2026: the two jobs of the start screen as tabs, instead of one long page that mixes them */
+.start-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 16px; border-bottom: 2px solid var(--border); }
+.start-tab, .set-tab {
+  font: inherit; font-weight: 600; color: var(--muted);
+  background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -2px;
+  padding: 10px 14px; cursor: pointer;
+}
+.start-tab:hover, .set-tab:hover { color: var(--text); }
+.start-tab[aria-selected="true"], .set-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--brand-strong); }
+.start-panel > .asr-card:first-child { margin-top: 16px; }
 .saved-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 0.6rem; }
 .saved-head h2 { margin: 0; }
 .saved-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -475,3 +487,136 @@ progress { width: 100%; height: 8px; accent-color: var(--brand-strong); }
 #confirm-extra { margin: 0 0 12px; }
 .engine-field input[type="radio"] { padding: 0; margin: 0; }
 .inline-check:has(input:disabled) { color: var(--muted); cursor: default; } /* an engine that cannot run here looks it */
+
+/* ---------- reading an article aloud (article-view.js) */
+.art-actions { margin: 10px 0; }
+.art-open, .row-open {
+  font: inherit;
+  font-weight: 700;
+  color: var(--text);
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.art-open:hover, .row-open:hover { text-decoration: underline; }
+.art-list-play { min-width: 2.25rem; padding-left: 0; padding-right: 0; justify-content: center; }
+.badge.plain { background: transparent; border: 1px solid var(--border-strong); color: var(--muted); font-weight: 500; }
+.art-paste-file { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 8px; }
+#dlg-art-paste.over { outline: 3px dashed var(--brand); outline-offset: -6px; }
+/* 1 Dec 2026: the article page in steps (listen, voice, text) instead of one long column of equal controls */
+.art-step { margin: 14px 0; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.art-step h2 { font-size: 1.05rem; margin: 0 0 8px; }
+.art-step .toolbar { margin: 6px 0; }
+.art-listen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.art-listen h2, .art-listen audio { flex: 1 0 100%; margin: 0; }
+.art-text-box > summary { cursor: pointer; list-style-position: outside; }
+.art-text-box > summary h2 { display: inline; margin: 0; }
+.art-text-box[open] > summary { margin-bottom: 8px; }
+.art-details { margin: 6px 0 0; }
+.art-details > summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }
+.art-details p { margin: 4px 0; }
+.more-menu { position: relative; display: inline-block; }
+.more-menu > summary { list-style: none; cursor: pointer; font-weight: 700; }
+.more-menu > summary::-webkit-details-marker { display: none; }
+.more-list {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0;
+  display: grid; gap: 2px; padding: 6px; min-width: max-content;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.more-list .btn { justify-content: flex-start; text-align: left; }
+.art-parts > summary { cursor: pointer; }
+.art-parts > summary h2 { display: inline; margin: 0; }
+.art-parts .more-list { left: auto; right: 0; }
+.art-preview {
+  width: 100%;
+  min-height: 16rem;
+  font: inherit;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  resize: vertical;
+}
+.art-preview[readonly] { background: var(--bg); }
+.art-warn { margin: 8px 0; padding: 8px 12px; border-radius: var(--radius); border: 1px solid var(--border-strong); font-size: 0.9rem; }
+.art-warn ul { margin: 4px 0 0; padding-left: 1.2rem; }
+.art-chunks { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 4px; }
+.art-chunks li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.art-chunks .failed { color: var(--red); }
+#article audio { width: 100%; margin: 10px 0; }
+.art-setup { gap: 8px 16px; margin: 10px 0; }
+.art-setup .inline-field { margin: 0; }
+/* 320 px wide (WCAG 1.4.10, wcag-check --deep, 1 Dec 2026): the long "Način čitanja" names pushed the page sideways;
+   the label and its select wrap and the select shrinks to the row */
+.art-setup .inline-field { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.art-setup select { max-width: 100%; min-width: 0; }
+/* The voices dialog (article-tts-voice-list): full height on a phone, only the list scrolls (E14). */
+.art-voices-dlg { height: calc(100vh - 32px); height: calc(100dvh - 32px); max-height: none; }
+.art-voices-dlg[open] { display: flex; flex-direction: column; }
+.art-voices-filters { margin: 8px 0; }
+.art-voices-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; }
+.art-voice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0;
+  border-bottom: 1px solid var(--border); }
+.art-voice-row .art-voice-info { flex: 1 1 12rem; }
+.art-voice-note { flex: 1 1 100%; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid
+  var(--border-strong); background: var(--bg); color: var(--text); }
+.art-voice-star { min-width: 2.75rem; font-size: 1.1rem; }
+.art-voice-star[aria-pressed="true"] { color: var(--brand-strong); }
+.art-voice-sample { min-width: 2.75rem; }
+.art-voice-play { min-width: 2.75rem; font-size: 1.1rem; }
+/* "Probaj na mom tekstu" and "Skrati početak" (article-tts-try-trim): the try dialog as the voices dialog, the
+   results, the small players and the trim panel. */
+.art-try-dlg { height: calc(100vh - 32px); height: calc(100dvh - 32px); max-height: none; }
+.art-try-dlg[open] { display: flex; flex-direction: column; }
+.art-try-voices { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; }
+.art-try-voices li { border-bottom: 1px solid var(--border); }
+.art-try-box { margin: 10px 0; }
+.art-try-results { list-style: none; margin: 4px 0; padding: 0; display: grid; gap: 4px; }
+.art-try-results li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.art-try-results .failed { color: var(--red); }
+.art-chunk-audio, .art-try-audio, .art-trim-audio { height: 2rem; max-width: 100%; }
+.art-trim-panel { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  padding: 4px 0 4px 1rem; }
+.art-trim-range { flex: 1 1 12rem; }
+
+/* Gemini usage in Podešavanja (usage.js, 1 Dec 2026) */
+.use-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin: 4px 0; }
+.use-table th, .use-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border); }
+.use-table th { font-weight: 600; color: var(--muted); }
+.use-table tr.use-all td { font-weight: 600; border-bottom: 0; }
+.use-limits { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 12px 8px; margin: 8px 0; }
+.use-limits legend { padding: 0 4px; font-size: 0.9rem; }
+.use-limits input { width: 6rem; }
+
+/* Podešavanja in tabs (1 Dec 2026); the key's buttons only on its tab, a steady height while switching */
+.set-tabs { margin: 4px 0 12px; }
+.set-panel { min-height: 16rem; }
+.set-dlg:not([data-tab="gemini"]) #gem-save, .set-dlg:not([data-tab="gemini"]) #gem-clear { display: none; }
+
+/* Recording from the microphone (rec.js, 1 Dec 2026) */
+.rec-live { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 6px; }
+.rec-time { font-size: 2rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+.rec-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--border-strong); align-self: center; }
+.rec-dot.on { background: var(--red); animation: rec-pulse 1.2s ease-in-out infinite; }
+.rec-dot.paused { background: var(--muted); }
+@keyframes rec-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .rec-dot.on { animation: none; } }
+.rec-level { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin-bottom: 8px; }
+.rec-level span { display: block; height: 100%; width: 0; background: var(--brand-strong); transition: width 80ms linear; }
+.rec-left-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+/* The two ways to start side by side (1 Dec 2026); alone, the file card takes the whole width */
+.start-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 12px; margin: 12px 0 8px; }
+.start-choices .drop { margin: 0; flex-direction: column; }
+.rec-card {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 28px 16px; border: 2px solid var(--border); border-radius: 14px; background: var(--bg); text-align: center;
+}
+.rec-card-icon { font-size: 1.6rem; line-height: 1; }
+.rec-live-box { margin: 4px 0 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+.rec-live-box p { margin: 2px 0; }
+.rec-live-lines p { color: var(--muted); font-size: 0.95rem; }
