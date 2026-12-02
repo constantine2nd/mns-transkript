@@ -14,7 +14,7 @@ import * as asr from './asr.js';
 import * as gemini from './gemini.js';
 import * as usage from './usage.js';
 import { setupRecorder, recBusy, liveYield } from './rec.js';
-import { shareFile, isMp3Bytes } from './share.js';
+import { shareFile, isMp3File } from './share.js';
 import { nextReset } from './tts.js';
 import { LiveSession, tidyHeard, isQuota } from './gemini-live.js';
 import { planPieces, wavBytes, toBase64, transcribePiece, parseWords, cutAt, joinPieces, wordsToLines, tidySpeakers, BATCH_MODEL, OVERLAP_S } from './gembatch.js';
@@ -317,7 +317,7 @@ async function renderSaved() {
       const share = el('button', 'btn ghost small', t('share'));
       share.type = 'button';
       share.setAttribute('aria-label', t('shareOf', d.title || d.id));
-      share.addEventListener('click', () => shareDoc(d));
+      share.addEventListener('click', () => shareDoc(d, share));
       actions.push(share);
     }
     li.append(info, ...actions, ren, del);
@@ -2240,18 +2240,23 @@ async function offerFile(file, { title = file.name, text = '' } = {}) {
 }
 
 /**
- * A transcript's recording as an MP3 Blob: [audio] itself when its bytes are an MP3 (not its name: a "….mp3" on the
- * phone was an MP4), else decoded and encoded in the MP3 worker, with "Pravim MP3… n%" in the start message; null
- * (and a message) when that fails.
+ * A transcript's recording as an MP3 Blob: [audio] itself when its bytes are an MP3 (share.js isMp3File), else
+ * decoded and encoded in the MP3 worker, with "Pravim MP3… n%" in the start message; null (and a message) when that
+ * fails, saying so when it failed for want of the network (the MP3 modules are loaded on demand, not in the SHELL).
  */
 async function recordingMp3(audio) {
-  if (isMp3Bytes(new Uint8Array(await audio.slice(0, 4).arrayBuffer()))) return audio;
   const msg = $('#start-msg');
   try {
+    if (await isMp3File(audio)) return audio;
     showMsg(msg, t('artMp3Busy', 0));
-    const pcm = await asr.decodeAudio(audio);
+    // 2 Dec 2026 (review): one full copy of the audio at a time where we can. A 60 min recording is 230 MB as
+    // Float32 pcm and 115 MB as WAV; the pcm is let go once the WAV is made, and the WAV's buffer goes to the worker
+    // as it is (transferred), not through a Blob and its arrayBuffer copy.
+    let pcm = await asr.decodeAudio(audio);
+    const wav = wavBytes(pcm, SAMPLE_RATE);
+    pcm = null;
     const { encodeInWorker } = await import('./mp3.js');
-    const job = encodeInWorker(new Blob([wavBytes(pcm, SAMPLE_RATE)], { type: 'audio/wav' }), {
+    const job = encodeInWorker({ arrayBuffer: async () => wav.buffer }, {
       makeWorker: () => new Worker(new URL('./mp3-worker.js', import.meta.url), { type: 'module' }),
       onProgress: (f) => showMsg(msg, t('artMp3Busy', Math.floor(f * 100))),
     });
@@ -2260,13 +2265,31 @@ async function recordingMp3(audio) {
     return mp3;
   } catch (e) {
     console.warn(e);
-    showMsg(msg, t('shareMp3Failed'), true);
+    const own = ['badWav', 'empty', 'encode'].includes(e?.kind); // the encoder's own failures (as article-view.js MP3_OWN)
+    showMsg(msg, t(navigator.onLine === false && !own ? 'shareMp3Offline' : 'shareMp3Failed'), true);
     return null;
   }
 }
 
-/** "Podeli" on a saved transcript: which file, then offerFile. */
-async function shareDoc(d) {
+let shareBusy = false; // one "Podeli" at a time: a second tap while an MP3 is being made would start another encode
+
+/** "Podeli" on a saved transcript ([b], its button): which file, then offerFile. */
+async function shareDoc(d, b) {
+  if (shareBusy) return;
+  shareBusy = true;
+  if (b) b.disabled = true;
+  try {
+    await shareDocNow(d);
+  } catch (e) {
+    console.error(e);
+    showMsg($('#start-msg'), t('shareFailed', e?.message || String(e)), true);
+  } finally {
+    shareBusy = false;
+    if (b) b.disabled = false;
+  }
+}
+
+async function shareDocNow(d) {
   // 2 Dec 2026: the recording on its own as well (Chrome on Android shares neither the .zip it was otherwise only in
   // nor, usefully, an .m4a or .webm: Viber showed those as a video with "Download error"), always as an MP3: one
   // that is an MP3 already as it is, any other decoded (16 kHz mono, as for Whisper) and encoded as the articles' MP3

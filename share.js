@@ -46,8 +46,27 @@ export async function shareFile(file, { title = '', text = '' } = {}, nav = glob
   }
 }
 
-/** Whether [head] (a file's first bytes) starts an MP3: an ID3 tag, or an MPEG audio Layer III frame sync. */
+/**
+ * How many bytes the ID3v2 tag at the start of [head] (at least a file's first 10 bytes) takes: its header, body and
+ * footer; 0 when there is none. An ID3 tag alone does not make an MP3: AAC and FLAC files can start with one too.
+ */
+export function id3Length(head) {
+  if (!(head?.length >= 10) || head[0] !== 0x49 || head[1] !== 0x44 || head[2] !== 0x33) return 0; // "ID3"
+  const body = ((head[6] & 0x7f) << 21) | ((head[7] & 0x7f) << 14) | ((head[8] & 0x7f) << 7) | (head[9] & 0x7f);
+  return 10 + body + (head[5] & 0x10 ? 10 : 0);
+}
+
+/** Whether [head] starts with an MPEG audio Layer III frame sync (look past an ID3 tag with id3Length first). */
 export function isMp3Bytes(head) {
-  if (head?.length >= 3 && head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) return true; // "ID3"
-  return head?.length >= 2 && head[0] === 0xff && (head[1] & 0xe6) === 0xe2;                     // sync, Layer III
+  return head?.length >= 2 && head[0] === 0xff && (head[1] & 0xe6) === 0xe2;
+}
+
+/**
+ * Whether [blob]'s bytes are an MP3 (not its name: a "….mp3" on the phone was an MP4): a Layer III frame right at
+ * the start or right after an ID3 tag. A no only costs a re-encode, so anything unusual counts as no.
+ */
+export async function isMp3File(blob) {
+  const head = new Uint8Array(await blob.slice(0, 10).arrayBuffer());
+  const at = id3Length(head);
+  return isMp3Bytes(at ? new Uint8Array(await blob.slice(at, at + 4).arrayBuffer()) : head);
 }

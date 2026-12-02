@@ -74,6 +74,7 @@ export const STRINGS = {
     shareDocx: 'Word (.docx)',
     shareAudio: 'Snimak (.mp3)',
     shareMp3Failed: 'MP3 od snimka nije napravljen. Snimak je i dalje u „Paket za telefon (.zip)“.',
+    shareMp3Offline: 'Nema mreže, a alat za MP3 još nije sačuvan na ovom uređaju. Pokušaj kad se veza vrati; snimak je i dalje u „Paket za telefon (.zip)“.',
     sharePack: 'Paket za telefon (.zip)',
     shareNoSystem: 'Ovaj pregledač nema prozor za deljenje. Kopiraj tekst ili sačuvaj fajl „{0}“ pa ga pošalji kako želiš.',
     shareRefused: 'Pregledač ne deli ovu vrstu fajla. Kopiraj tekst ili sačuvaj fajl „{0}“ pa ga pošalji kako želiš.',
